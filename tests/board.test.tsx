@@ -215,6 +215,11 @@ test('the pane leads with what needs you, quiets the rest, and keeps other proje
     await ui.unmount()
   }
   expect(w.copied).toEqual(['claude --resume e', 'claude --resume e', 'claude --resume e'])
+  // A session quiet for longer than the board shows it has its status erased, not just hidden.
+  // (Its emptied file is free to be taken over, here by this very session.)
+  const kept = [...w.files.values()].map(f => f.text).join('\n')
+  expect(kept).not.toContain('Long gone')
+  expect(kept).toContain('Hosting setup')
   expect(w.status.at(-1)).toBe('1 other session needs you: Checkout flow fixes')
 
   // A session that starts needing you later is announced once, in words.

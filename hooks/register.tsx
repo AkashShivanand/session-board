@@ -104,6 +104,14 @@ async function snapshot($: EngineInterface): Promise<{ found: Found[]; free: str
   for (const entry of entries) {
     if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
     names.add(entry.name)
+    // Nothing is kept about a session once it has left the board: its file is
+    // emptied. (A file cannot be deleted; an empty one is taken over later.)
+    if (entry.size > 0 && now - entry.mtimeMs > config.hideMs) {
+      await $.fs.write(`${where}/${entry.name}`, '')
+      free.push(entry.name)
+      cache.delete(entry.name)
+      continue
+    }
     if (entry.size === 0 || now - entry.mtimeMs > FREE_MS) {
       free.push(entry.name)
       cache.delete(entry.name)

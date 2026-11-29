@@ -11,6 +11,8 @@ First public version. Rebuilt so each session reports its own status.
 - A line under the prompt and a short notice when another session starts waiting.
 - "Not responding" for a session that went silent while working.
 - Options for step names, notices, hiding quiet sessions, and an optional busy file.
+- A session's status is erased 36 hours after its last activity, or at once when its
+  conversation is cleared.
 
 Gone from 0.2.0: sessions from before the install, and click-to-open.
 
