@@ -1,0 +1,283 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'session-board',
+  component: 'Pane',
+  requestId: 'session-board',
+  props: {
+    title: 'Sessions',
+    isFocused: false,
+    bodyColumns: 44,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+const DATA = '/data/session-board'
+const DIR = `${DATA}/sessions`
+const ROOT = '/Users/x/shop-site'
+const ME = 'sess-me'
+const SESSIONS = { command: 'sessions', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as const
+const MIN = 60_000
+
+type File = { text: string; mtimeMs: number }
+
+/** The engine beneath the plugin, from memory: a file system, a clock, a store, and this session. */
+function world(on: On, opts: { id?: string; root?: string; dataRules?: string[]; verdict?: 'allow' | 'ask' | 'deny' } = {}) {
+  const files = new Map<string, File>()
+  const toasts: string[] = []
+  const copied: string[] = []
+  const status: (string | undefined)[] = []
+  /** Every state this session ever wrote, in order: what another session could have seen. */
+  const states: string[] = []
+  const clock = mock.clock(on)
+  mock.store(on)
+  const inDir = (path: string) => [...files.keys()].filter(p => p.startsWith(`${path}/`) && !p.slice(path.length + 1).includes('/'))
+
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, HOME: '/Users/x' } }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) || inDir(e.path).length > 0 }))
+  on('fs.list', (_, e) => ({
+    value: inDir(e.path ?? '').map(p => {
+      const f = files.get(p) as File
+      return { name: p.slice((e.path ?? '').length + 1), kind: 'file' as const, size: f.text.length, mtimeMs: f.mtimeMs, isLink: false }
+    }),
+  }))
+  on('fs.read', (_, e) => ({ value: files.get(e.path)?.text ?? '' }))
+  on('fs.stat', (_, e) => ({ value: { kind: 'file' as const, size: files.get(e.path)?.text.length ?? 0, mtimeMs: files.get(e.path)?.mtimeMs ?? 0, isLink: false } }))
+  on('fs.write', (_, e) => {
+    files.set(e.path, { text: e.text, mtimeMs: Date.now() })
+    if (e.text.includes(`"id":"${opts.id ?? ME}"`)) states.push((JSON.parse(e.text) as { state: string }).state)
+    return { value: undefined }
+  })
+  on('session.id', () => ({ value: opts.id ?? ME }))
+  on('session.root', () => ({ value: opts.root ?? ROOT }))
+  on('session.surfaces', () => ({ value: [] }))
+  on('session.info', () => ({ value: { transcriptPath: '', dataRules: opts.dataRules ?? [] } }))
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.status', (_, e) => {
+    status.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.copy', (_, e) => {
+    copied.push(e.text)
+    return { value: { isCopied: true as const } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.call', () => ({ result: {} }))
+  on('tool.check', () => ({ decision: opts.verdict ?? 'allow' }))
+  on('tool.run', () => ({ result: {} }))
+  on('tool.judge', () => ({ decision: 'allow' as const }))
+  on('classic.SessionStart', () => ({}))
+  on('classic.UserPromptSubmit', () => ({}))
+  on('classic.PermissionRequest', () => ({}))
+
+  const mine = (id = opts.id ?? ME) => {
+    for (const [path, f] of files) {
+      if (f.text === '' || !path.startsWith(`${DIR}/`)) continue
+      const rec = JSON.parse(f.text) as Record<string, any>
+      if (rec.id === id) return rec
+    }
+    return undefined
+  }
+  /** Another session's status file, as that session would have written it. */
+  const other = (id: string, rec: Record<string, unknown>, agoMs = 0) => {
+    const now = Date.now()
+    files.set(`${DIR}/${id}.json`, {
+      text: JSON.stringify({ v: 1, id, root: ROOT, state: 'idle', startedAt: now - agoMs, activityAt: now - agoMs, ...rec }),
+      mtimeMs: now - agoMs,
+    })
+  }
+  return { files, toasts, copied, status, states, clock, mine, other }
+}
+
+const start = ($: Engine) =>
+  $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+test('a session writes its own status as events fire, and never what a tool was asked to run', async ($, on) => {
+  const w = world(on, { root: `${ROOT}/.claude/worktrees/fix-1` })
+  await start($)
+  expect(w.mine()).toMatchObject({ v: 1, id: ME, root: ROOT, state: 'idle', worktree: 'fix-1', surface: 'terminal' })
+
+  await $.classic.SessionStart({ source: 'startup', session_title: 'Checkout flow fixes' })
+  await $.turn.start({ text: 'please run the migration with the secret token', turnId: 't1' })
+  expect(w.mine()).toMatchObject({ title: 'Checkout flow fixes', state: 'working' })
+
+  await $.tool.call({ tool: 'TodoWrite', todos: [
+    { content: 'Write the migration', status: 'completed', activeForm: 'Write the migration' },
+    { content: 'Run the migration', status: 'in_progress', activeForm: 'Run the migration' },
+    { content: 'Check the totals', status: 'pending', activeForm: 'Check the totals' },
+  ] })
+  expect(w.mine()?.steps).toEqual({ done: 1, total: 3, label: 'Run the migration' })
+
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'psql -f drop-everything.sql' } })
+  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'permission', tool: 'Bash' } })
+
+  // The person allowed it and the tool is running: nothing waits on them now.
+  await $.tool.run({ tool: 'Bash', command: 'psql -f drop-everything.sql', tool_use_id: 'u1' })
+  expect(w.mine()?.state).toBe('working')
+  expect(w.mine()?.needs).toBeUndefined()
+
+  await $.turn.complete({ answer: 'Done.', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' })
+  expect(w.mine()?.state).toBe('idle')
+
+  await $.session.end({ reason: 'other', sessionId: ME, resume: { id: ME } })
+  expect(w.mine()).toMatchObject({ state: 'closed', resume: ME })
+
+  const everything = [...w.files.values()].map(f => f.text).join('\n')
+  expect(everything).not.toContain('drop-everything')
+  expect(everything).not.toContain('secret token')
+})
+
+test('an ask the mode answers by itself never shows; one still held does, and clears when the call ends', async ($, on) => {
+  const w = world(on, { verdict: 'ask' })
+  await start($)
+  await $.turn.start({ text: '', turnId: 't1' })
+
+  // Auto mode: the engine's verdict is "ask", then the mode judges it by itself, however long that takes.
+  await $.tool.check({ tool: 'Bash', input: { command: 'ls' } })
+  await $.tool.judge({ tool: 'Bash', input: { command: 'ls' }, isReadOnly: true, tool_use_id: 'u2' })
+  await w.clock.advance(30_000)
+  await $.tool.run({ tool: 'Bash', command: 'ls', tool_use_id: 'u2' })
+  expect(w.mine()?.state).toBe('working')
+  expect(w.states).not.toContain('needs-you')
+
+  await $.tool.check({ tool: 'Edit', input: {} })
+  await w.clock.advance(5_000)
+  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'permission', tool: 'Edit' } })
+  // Denied: the call ends without the tool ever running.
+  await $.tool.call({ tool: 'Edit', file_path: '/x', old_string: 'a', new_string: 'b' })
+  expect(w.mine()?.state).toBe('working')
+
+  await $.tool.check({ tool: 'AskUserQuestion', input: {} })
+  await w.clock.advance(5_000)
+  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'question', tool: 'AskUserQuestion' } })
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [] })
+  expect(w.mine()?.state).toBe('working')
+})
+
+test('the pane leads with what needs you, quiets the rest, and keeps other projects out', async ($, on) => {
+  const w = world(on)
+  w.other('a', { title: 'Checkout flow fixes', state: 'needs-you', needs: { kind: 'permission', tool: 'Bash' }, steps: { done: 2, total: 5, label: 'Run the migration' } }, 1 * MIN)
+  w.other('b', { title: 'Website redesign', state: 'working', steps: { done: 0, total: 6, label: 'Redesign the first fold' } }, 5_000)
+  w.other('c', { title: 'Image optimisation', state: 'working' }, 3 * MIN)
+  w.other('d', { title: 'Old import script', state: 'working' }, 30 * MIN)
+  w.other('s1', { title: 'Publish approved posts', scheduled: true }, 300 * MIN)
+  w.other('s2', { title: 'Publish approved posts', scheduled: true }, 180 * MIN)
+  w.other('s3', { title: 'Publish approved posts', scheduled: true }, 47 * MIN)
+  w.other('e', { title: 'Hosting setup', state: 'closed', surface: 'terminal', resume: 'e' }, 5 * 60 * MIN)
+  w.other('f', { title: 'Another project', root: '/Users/x/other', state: 'needs-you', needs: { kind: 'question' } })
+  w.other('g', { title: 'Similar name', root: `${ROOT}-archive`, state: 'working' })
+  w.other('h', { title: 'Long gone', state: 'idle' }, 40 * 60 * MIN)
+  w.other('i', { state: 'closed', surface: 'desktop', resume: 'i', startedAt: new Date(2026, 10, 29, 1, 10).getTime() }, 20 * MIN)
+  w.other('j', { state: 'idle', worktree: 'fix-checkout' }, 25 * MIN)
+
+  await start($)
+  await $.classic.SessionStart({ source: 'startup', session_title: 'Brand strategy' })
+  await $.command.run(SESSIONS)
+
+  for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const text = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+    expect(text).toContain('Needs you · 1')
+    expect(text).toContain('Permission for Bash')
+    expect(text).toContain('Step 3 of 5 · Run the migration')
+    expect(text).toContain('Working · 2')
+    expect(text).toContain('Step 1 of 6 · Redesign the first fold')
+    expect(text).toContain('Not responding')
+    expect(text).toContain('Publish approved posts ×3')
+    expect(text).toContain('Brand strategy')
+    expect(text).toContain('· here')
+    expect(text).toContain('stopped')
+    // No title: named by when it started, or by its worktree. Ended between turns in the app: idle, not closed.
+    expect(text).toContain('○ Started 01:10')
+    expect(text).toContain('○ fix-checkout')
+    expect(await ui.find({ key: 'resume-i' })).toBeUndefined()
+    for (const absent of ['Another project', 'Similar name', 'Long gone', 'Nothing needs you']) expect(text).not.toContain(absent)
+    // Order: what needs you, then what works, then the quiet ones.
+    const at = (s: string) => text.indexOf(s)
+    expect(at('Checkout flow fixes')).toBeLessThan(at('Website redesign'))
+    expect(at('Website redesign')).toBeLessThan(at('Image optimisation'))
+    expect(at('Image optimisation')).toBeLessThan(at('Publish approved posts'))
+    expect(at('Publish approved posts')).toBeLessThan(at('Hosting setup'))
+    await ui.press({ key: 'resume-e' })
+    await ui.unmount()
+  }
+  expect(w.copied).toEqual(['claude --resume e', 'claude --resume e', 'claude --resume e'])
+  expect(w.status.at(-1)).toBe('1 other session needs you: Checkout flow fixes')
+
+  // A session that starts needing you later is announced once, in words.
+  expect(w.toasts.filter(t => t.includes('needs you'))).toEqual([])
+  w.other('b', { title: 'Website redesign', state: 'needs-you', needs: { kind: 'question' } })
+  await $.command.run(SESSIONS)
+  await $.command.run(SESSIONS)
+  expect(w.toasts.filter(t => t.includes('needs you'))).toEqual(['Website redesign needs you: Has a question for you'])
+  expect(w.status.at(-1)).toBe('2 other sessions need you')
+})
+
+test('a first run says so instead of looking broken', async ($, on) => {
+  world(on)
+  await start($)
+  await $.command.run(SESSIONS)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /^Nothing needs you$/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /appear here once they start, or restart/ }))?.text).toBeTruthy()
+    await ui.unmount()
+  }
+})
+
+test('under a data rule no title and no step name is written', async ($, on) => {
+  const w = world(on, { dataRules: ['zdr'] })
+  await start($)
+  await $.classic.SessionStart({ source: 'startup', session_title: 'Quarterly numbers' })
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'Reconcile the ledger', status: 'in_progress', activeForm: 'Reconcile the ledger' }] })
+  expect(w.mine()?.title).toBeUndefined()
+  expect(w.mine()?.steps).toEqual({ done: 0, total: 1 })
+  expect([...w.files.values()].map(f => f.text).join('\n')).not.toContain('ledger')
+})
+
+test('the options turn step names off and name a busy file', { options: { showStepNames: false, busyFile: '~/render/BUSY.lock', busyLabel: 'Render lane busy' } }, async ($, on) => {
+  const w = world(on)
+  w.files.set('/Users/x/render/BUSY.lock', { text: 'encode of slots 01-11', mtimeMs: Date.now() - 16 * MIN })
+  await start($)
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', items: [{ content: 'Stitch', status: 'completed' }, { content: 'Render', status: 'in_progress' }] })
+  expect(w.mine()?.steps).toEqual({ done: 1, total: 2 })
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', advance: true })
+  expect(w.mine()?.steps).toEqual({ done: 2, total: 2 })
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /Render lane busy · 16m/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /encode of slots 01-11/ }))?.text).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a spare file is taken over, a clash moves to its own file, and a cleared session frees its file', async ($, on) => {
+  const w = world(on)
+  w.files.set(`${DIR}/spare.json`, { text: '', mtimeMs: Date.now() - MIN })
+  await start($)
+  expect(JSON.parse(w.files.get(`${DIR}/spare.json`)?.text ?? '{}').id).toBe(ME)
+  expect(w.files.size).toBe(1)
+
+  // Another session took the same spare file in the same instant.
+  w.other('rival', { title: 'Rival' })
+  w.files.set(`${DIR}/spare.json`, w.files.get(`${DIR}/rival.json`) as File)
+  w.files.delete(`${DIR}/rival.json`)
+  await w.clock.advance(20_000)
+  expect(JSON.parse(w.files.get(`${DIR}/${ME}.json`)?.text ?? '{}').id).toBe(ME)
+  expect(JSON.parse(w.files.get(`${DIR}/spare.json`)?.text ?? '{}').id).toBe('rival')
+
+  await $.session.end({ reason: 'clear', sessionId: ME, resume: { id: ME } })
+  expect(w.files.get(`${DIR}/${ME}.json`)?.text).toBe('')
+})

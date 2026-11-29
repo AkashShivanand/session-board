@@ -1,0 +1,492 @@
+// session-board: see which of your Claude sessions need you.
+//
+// Every session keeps one small status file about itself in the plugin's own
+// data folder, changed as documented events fire. The pane reads those files.
+// It reads no transcript, sends nothing, starts no program, and every hook
+// passes its event on untouched.
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, PluginOptions, Register } from 'claude-code'
+
+import type { Board, BoardRow, Rec } from '../types'
+import {
+  BEAT_MS, FREE_MS, ago, applyTaskTool, build, isQuiet, linkedTo, parseRec, stepsOf, trimRoot, worktreeOf,
+} from './model'
+import type { Found, Item } from './model'
+
+const PANE = 'session-board'
+const TITLE = 'Sessions'
+const HIDDEN = 'pane-closed'
+const POLL_MS = 5_000
+/** With the pane closed the board is still read, for the status line and the toast, but less often. */
+const BACKGROUND_EVERY = 3
+/**
+ * A verdict of "ask" is not yet a prompt: the mode may answer it by itself.
+ * `classic.PermissionRequest` is the prompt itself and marks at once. This wait
+ * is only for an engine that raises no such event, and ends early when the
+ * mode's own judging starts.
+ */
+const ASK_GRACE_MS = 4_000
+const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode'])
+/** A question tool also passes the permission check as an "ask": it is still a question. */
+const needsFor = (tool: string): NonNullable<Rec['needs']> => ({ kind: QUESTION_TOOLS.has(tool) ? 'question' : 'permission', tool })
+
+const board = atom({ plugin: 'session-board', key: 'board' } as const,
+  { rows: [], hidden: 0, known: 0, updatedAt: 0 } as Board,
+  { shape: 'board-2' })
+
+type Config = {
+  stepNames: boolean
+  hideMs: number
+  notify: boolean
+  statusLine: boolean
+  busyFile: string
+  busyLabel: string
+  linked: string
+}
+
+function readConfig(o: PluginOptions): Config {
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+  const hours = typeof o.hideAfterHours === 'number' && o.hideAfterHours > 0 ? o.hideAfterHours : 36
+  return {
+    stepNames: o.showStepNames !== false,
+    hideMs: hours * 3_600_000,
+    notify: o.notify !== false,
+    statusLine: o.statusLine !== false,
+    busyFile: text(o.busyFile),
+    busyLabel: text(o.busyLabel) || 'Busy',
+    linked: text(o.linkedFolders),
+  }
+}
+
+type Cancel = { cancel: () => void }
+type Me = { id: string; file: string; rec: Rec; items: Item[]; isTurnRunning: boolean }
+
+let config: Config = readConfig({})
+let dir: string | undefined
+let home = ''
+let me: Me | undefined
+let beat: Cancel | undefined
+let poll: Cancel | undefined
+let pendingAsk: Cancel | undefined
+let isReading = false
+let tick = 0
+/** Sessions already known to need the person, so a toast is raised once. Undefined until the first read. */
+let toldAbout: Set<string> | undefined
+const cache = new Map<string, { mtime: number; rec: Rec | null }>()
+
+/** A status board must never disturb the session it watches: its own failures stop here. */
+async function quiet(work: () => Promise<void>): Promise<void> {
+  try {
+    await work()
+  } catch {
+    // nothing to do: the next event or heartbeat tries again
+  }
+}
+
+async function folder($: EngineInterface): Promise<string> {
+  if (dir) return dir
+  const env = await $.process.hookEnv()
+  const data = env.CLAUDE_PLUGIN_DATA
+  if (!data) throw new Error('no data folder')
+  home = env.HOME ?? env.USERPROFILE ?? ''
+  dir = `${data}/sessions`
+  return dir
+}
+
+/** Every status file in the folder that holds a record, read again only when it changed. */
+async function snapshot($: EngineInterface): Promise<{ found: Found[]; free: string[] }> {
+  const where = await folder($)
+  const entries = (await $.fs.exists(where)) ? await $.fs.list(where) : []
+  const now = Date.now()
+  const found: Found[] = []
+  const free: string[] = []
+  const names = new Set<string>()
+  for (const entry of entries) {
+    if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
+    names.add(entry.name)
+    if (entry.size === 0 || now - entry.mtimeMs > FREE_MS) {
+      free.push(entry.name)
+      cache.delete(entry.name)
+      continue
+    }
+    let hit = cache.get(entry.name)
+    if (!hit || hit.mtime !== entry.mtimeMs) {
+      hit = { mtime: entry.mtimeMs, rec: parseRec(await $.fs.read(`${where}/${entry.name}`)) }
+      cache.set(entry.name, hit)
+    }
+    if (hit.rec) found.push({ name: entry.name, mtime: entry.mtimeMs, rec: hit.rec })
+  }
+  for (const name of cache.keys()) if (!names.has(name)) cache.delete(name)
+  return { found, free }
+}
+
+/**
+ * This session's record, made on first use. Files cannot be deleted, so a new
+ * session takes over one left empty or long unused, and the folder stays small.
+ */
+async function mine($: EngineInterface): Promise<Me> {
+  const id = await $.session.id()
+  if (me && me.id === id) return me
+  const { found, free } = await snapshot($)
+  const earlier = found.find(f => f.rec.id === id)
+  const now = Date.now()
+  const file = earlier?.name
+    ?? free[Math.floor(Math.random() * free.length)]
+    ?? `${id.replace(/[^A-Za-z0-9_-]/g, '-')}.json`
+  const root = await $.session.root()
+  const worktree = worktreeOf(root)
+  const rec: Rec = earlier
+    ? { ...earlier.rec, state: earlier.rec.state === 'closed' ? 'idle' : earlier.rec.state }
+    : { v: 1, id, root: trimRoot(root), state: 'idle', startedAt: now, activityAt: now }
+  delete rec.resume
+  if (worktree) rec.worktree = worktree
+  me = { id, file, rec, items: [], isTurnRunning: false }
+  return me
+}
+
+/** Under an organisation's data rule, or while the rule is not yet known, no text from the conversation is kept. */
+async function isRestricted($: EngineInterface): Promise<boolean> {
+  const { dataRules } = await $.session.info()
+  return dataRules === undefined || dataRules.length > 0
+}
+
+async function save($: EngineInterface, m: Me, isActivity = true): Promise<void> {
+  if (isActivity) m.rec.activityAt = Date.now()
+  const restricted = await isRestricted($)
+  const { title, steps: _, ...rest } = m.rec
+  const steps = stepsOf(m.items, config.stepNames && !restricted)
+  const out: Rec = { ...rest, ...(title && !restricted ? { title } : {}), ...(steps ? { steps } : {}) }
+  await $.fs.write(`${await folder($)}/${m.file}`, JSON.stringify(out))
+}
+
+async function setState($: EngineInterface, state: Rec['state'], needs?: Rec['needs']): Promise<void> {
+  const m = await mine($)
+  if (m.rec.state === state && m.rec.needs?.kind === needs?.kind && m.rec.needs?.tool === needs?.tool) return
+  m.rec.state = state
+  if (needs) m.rec.needs = needs
+  else delete m.rec.needs
+  await save($, m)
+}
+
+/** The prompt was answered, or never shown: back to what the session was doing. */
+async function settle($: EngineInterface): Promise<void> {
+  pendingAsk?.cancel()
+  pendingAsk = undefined
+  if (me?.rec.state === 'needs-you') await setState($, me.isTurnRunning ? 'working' : 'idle')
+}
+
+async function heartbeat($: EngineInterface): Promise<void> {
+  const m = await mine($)
+  // Two sessions that started in the same instant may have taken the same
+  // spare file. Whoever finds the other's record there moves to a file of its own.
+  const where = `${await folder($)}/${m.file}`
+  const there = (await $.fs.exists(where)) ? parseRec(await $.fs.read(where)) : null
+  if (there && there.id !== m.id) m.file = `${m.id.replace(/[^A-Za-z0-9_-]/g, '-')}.json`
+  await save($, m, false)
+}
+
+async function busyFile($: EngineInterface): Promise<Board['busy']> {
+  if (!config.busyFile) return undefined
+  const path = config.busyFile.replace(/^~(?=$|[\\/])/, home)
+  if (!(await $.fs.exists(path))) return undefined
+  const text = (await $.fs.read(path)).trim().slice(0, 200)
+  return { text, since: (await $.fs.stat(path)).mtimeMs }
+}
+
+async function refresh($: EngineInterface): Promise<void> {
+  if (isReading) return
+  isReading = true
+  try {
+    const { found } = await snapshot($)
+    const root = trimRoot(await $.session.root())
+    const id = await $.session.id()
+    const { board: next, needing } = build(found, {
+      now: Date.now(), root, linked: linkedTo(root, config.linked, home), me: id, hideMs: config.hideMs,
+    })
+    const busy = await busyFile($)
+    await update($, board, () => ({ ...next, ...(busy ? { busy } : {}) }))
+
+    const others = needing.filter(r => !r.isMe)
+    if (config.statusLine) {
+      $.ui.status(others.length === 0 ? undefined
+        : others.length === 1 ? `1 other session needs you: ${others[0]?.title}`
+        : `${others.length} other sessions need you`)
+    }
+    if (config.notify && toldAbout) {
+      for (const r of others) if (!toldAbout.has(r.id)) $.ui.toast(`${r.title} needs you: ${r.needs ?? 'waiting'}`)
+    }
+    toldAbout = new Set(others.map(r => r.id))
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    await update($, board, b => ({ ...b, error: message.slice(0, 200) }))
+  } finally {
+    isReading = false
+  }
+}
+
+function stepLine(r: BoardRow): string | undefined {
+  if (r.total === 0) return undefined
+  if (r.done >= r.total) return r.total === 1 ? 'Step done' : `All ${r.total} steps done`
+  return r.label ? `Step ${r.done + 1} of ${r.total} · ${r.label}` : `${r.done} of ${r.total} steps done`
+}
+
+export const register: Register = (on, options) => {
+  config = readConfig(options)
+
+  on('session.start', async ($, e, next) => {
+    await quiet(async () => {
+      const m = await mine($)
+      // A terminal session that ends has been closed by the person. Anywhere
+      // else the host ends the process between turns, and the session lives on.
+      m.rec.surface = e.surface ?? 'app'
+      m.isTurnRunning = 'isTurnRunning' in e && e.isTurnRunning === true
+      // The module can be loaded again in the middle of a turn: a prompt that
+      // was open then is still open.
+      if (!(m.isTurnRunning && m.rec.state === 'needs-you')) m.rec.state = m.isTurnRunning ? 'working' : 'idle'
+      await save($, m)
+      beat?.cancel()
+      beat = $.clock.every(BEAT_MS, () => quiet(() => heartbeat($)))
+      poll?.cancel()
+      poll = $.clock.every(POLL_MS, () => quiet(async () => {
+        tick += 1
+        const isOnScreen = (await $.ui.panes()).some(p => p.id === PANE && p.isPlaced)
+        if (isOnScreen || ((config.notify || config.statusLine) && tick % BACKGROUND_EVERY === 0)) await refresh($)
+      }))
+      if ((await $.store.get(HIDDEN)) !== true) void $.ui.open({ id: PANE, title: TITLE })
+      void refresh($)
+    })
+    // Last, and on its own: a command that cannot be registered must not stop the rest.
+    await quiet(async () => {
+      await $.command.register({ name: 'sessions', description: 'Show which sessions of this project need you, are working, or are idle' })
+    })
+    return next(e)
+  })
+
+  on('classic.SessionStart', async ($, e, next) => {
+    await quiet(async () => {
+      if (!e.session_title) return
+      const m = await mine($)
+      m.rec.title = e.session_title.slice(0, 80)
+      await save($, m, false)
+    })
+    return next(e)
+  })
+
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    await quiet(async () => {
+      const m = await mine($)
+      const isScheduled = e.source === 'schedule_wakeup'
+      const title = e.session_title?.slice(0, 80)
+      if ((!title || title === m.rec.title) && (!isScheduled || m.rec.scheduled)) return
+      if (title) m.rec.title = title
+      if (isScheduled) m.rec.scheduled = true
+      await save($, m, false)
+    })
+    return next(e)
+  })
+
+  on('turn.start', async ($, e, next) => {
+    if (!('agentId' in e && e.agentId)) {
+      await quiet(async () => {
+        ;(await mine($)).isTurnRunning = true
+        await setState($, 'working')
+      })
+    }
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (!e.agentId) {
+      await quiet(async () => {
+        pendingAsk?.cancel()
+        pendingAsk = undefined
+        ;(await mine($)).isTurnRunning = false
+        await setState($, 'idle')
+      })
+    }
+    return next(e)
+  })
+
+  // The engine's verdict on a tool call. "ask" means a permission prompt is
+  // coming, unless the mode answers it by itself, which it does at once: so
+  // the mark is set only if the call is still held a moment later.
+  on('tool.check', async ($, e, next) => {
+    const verdict = await next(e)
+    if (verdict.decision === 'ask') {
+      pendingAsk?.cancel()
+      pendingAsk = $.clock.after(ASK_GRACE_MS, () => quiet(() => setState($, 'needs-you', needsFor(e.tool))))
+    }
+    return verdict
+  })
+
+  // The mode is deciding the ask by itself: no prompt is up. If it does hand
+  // the call to the person, classic.PermissionRequest follows.
+  on('tool.judge', async ($, e, next) => {
+    pendingAsk?.cancel()
+    pendingAsk = undefined
+    return next(e)
+  })
+
+  on('classic.PermissionRequest', async ($, e, next) => {
+    await quiet(async () => {
+      pendingAsk?.cancel()
+      pendingAsk = undefined
+      await setState($, 'needs-you', needsFor(e.tool_name))
+    })
+    return next(e)
+  })
+
+  // The tool is running: whatever was asked has been answered.
+  on('tool.run', async ($, e, next) => {
+    await quiet(() => settle($))
+    return next(e)
+  })
+
+  on('tool.call', async ($, e, next) => {
+    if (QUESTION_TOOLS.has(e.tool)) await quiet(() => setState($, 'needs-you', needsFor(e.tool)))
+    try {
+      return await next(e)
+    } finally {
+      // Allowed, denied or failed, the call is over: nothing is waiting on the person now.
+      await quiet(async () => {
+        await settle($)
+        const m = await mine($)
+        const raw = e as unknown as Record<string, unknown>
+        const input = (typeof raw.input === 'object' && raw.input !== null ? raw.input : raw) as Record<string, unknown>
+        const items = applyTaskTool(m.items, e.tool, input)
+        if (items) {
+          m.items = items
+          await save($, m)
+        }
+      })
+    }
+  })
+
+  on('session.end', async ($, e, next) => {
+    await quiet(async () => {
+      if (!me) return
+      pendingAsk?.cancel()
+      if (e.reason === 'clear') {
+        // The conversation is gone and the process goes on under a new id:
+        // free the file, and the next event makes a fresh record.
+        await $.fs.write(`${await folder($)}/${me.file}`, '')
+        me = undefined
+        return
+      }
+      me.rec.state = 'closed'
+      delete me.rec.needs
+      me.rec.resume = e.sessionId
+      await save($, me, false)
+    })
+    return next(e)
+  })
+
+  on('ui.close', async ($, e, next) => {
+    // Closed by hand: stay closed in new sessions until /sessions opens it.
+    if (e.id === PANE && e.origin.kind === 'person') await quiet(() => $.store.set(HIDDEN, true))
+    return next(e)
+  })
+
+  on('command.run', { command: 'sessions' }, async $ => {
+    await $.store.set(HIDDEN, false)
+    await $.ui.open({ id: PANE, title: TITLE })
+    await refresh($)
+    return { text: 'Sessions pane opened.' }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const b = await read($, board)
+    const now = Date.now()
+    const needing = b.rows.filter(r => r.state === 'needs-you')
+    const active = b.rows.filter(r => r.state === 'working' || r.state === 'silent')
+    const rest = b.rows.filter(r => isQuiet(r.state))
+    const here = (r: BoardRow) => (r.isMe ? <Text dimColor> · here</Text> : null)
+    const copy = (r: BoardRow) => async (press: { surface: Parameters<typeof $.ui.copy>[0]['surface'] }) => {
+      const done = await $.ui.copy({ text: `claude --resume ${r.resume}`, surface: press.surface })
+      $.ui.toast(done.isCopied ? 'Resume command copied' : `claude --resume ${r.resume}`)
+    }
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        {b.error && <Text color="error">Cannot read session status: {b.error}</Text>}
+        {b.busy && (
+          <Box flexDirection="column">
+            <Text color="warning" bold>{config.busyLabel} · {ago(b.busy.since, now)}</Text>
+            {b.busy.text && <Text dimColor size="footnote">{b.busy.text}</Text>}
+          </Box>
+        )}
+
+        {/* The one question the pane answers comes first, and has an answer even when it is "no". */}
+        {needing.length === 0 && b.known > 0 && <Text color="success">Nothing needs you</Text>}
+        {needing.length > 0 && (
+          <Box flexDirection="column">
+            <Text color="warning" bold>Needs you · {needing.length}</Text>
+            {needing.map(r => (
+              <Box key={r.id} flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
+                <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <Text><Text bold>{r.title}</Text>{here(r)}</Text>
+                  <Text dimColor size="footnote">{ago(r.at, now)}</Text>
+                </Box>
+                <Text color="warning">{r.needs ?? 'Waiting for you'}</Text>
+                {stepLine(r) && <Text dimColor size="footnote">{stepLine(r)}</Text>}
+              </Box>
+            ))}
+          </Box>
+        )}
+
+        {active.length > 0 && (
+          <Box flexDirection="column">
+            <Text dimColor size="footnote">Working · {active.length}</Text>
+            {active.map(r => (
+              <Box key={r.id} flexDirection="column">
+                <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <Text>
+                    <Text color={r.state === 'silent' ? 'error' : 'suggestion'}>{r.state === 'silent' ? '! ' : '◐ '}</Text>
+                    <Text bold>{r.title}</Text>{here(r)}
+                  </Text>
+                  <Text dimColor size="footnote">{ago(r.at, now)}</Text>
+                </Box>
+                {/* Indented by the box, not by spaces, so a wrapped line stays under the title. */}
+                <Box marginLeft={2}>
+                  {r.state === 'silent'
+                    ? <Text color="error" size="footnote">Not responding</Text>
+                    : stepLine(r) && <Text dimColor size="footnote">{stepLine(r)}</Text>}
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        )}
+
+        {rest.length > 0 && (
+          <Box flexDirection="column">
+            <Text dimColor size="footnote">Quiet · {rest.length + b.hidden}</Text>
+            {rest.map(r => {
+              const isOver = r.state !== 'idle'
+              const name = <Text dimColor={isOver}>{isOver ? '· ' : '○ '}{r.title}{r.runs ? ` ×${r.runs}` : ''}</Text>
+              return (
+                <Box key={r.id} flexDirection="row" justifyContent="space-between" gap={1}>
+                  {isOver && r.resume
+                    ? <Button key={`resume-${r.id}`} plain onPress={copy(r)}>{name}</Button>
+                    : <Text>{name}{here(r)}</Text>}
+                  <Text dimColor size="footnote">{isOver ? `${r.state} ` : ''}{ago(r.at, now)}</Text>
+                </Box>
+              )
+            })}
+            {b.hidden > 0 && <Text dimColor size="footnote">{b.hidden} more not shown</Text>}
+            {rest.some(r => r.state !== 'idle' && r.resume) && (
+              <Text dimColor size="footnote">Select a closed session to copy its resume command.</Text>
+            )}
+          </Box>
+        )}
+
+        {/* A board with one row looks broken unless it says why. */}
+        {b.known <= 1 && !b.error && (
+          <Text dimColor size="footnote">
+            {b.known === 0 ? 'Reading sessions…' : 'Other sessions of this project appear here once they start, or restart, with session-board installed.'}
+          </Text>
+        )}
+      </Box>
+    )
+  })
+}

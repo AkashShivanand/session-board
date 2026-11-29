@@ -1,0 +1,62 @@
+{
+  "name": "session-board",
+  "version": "1.0.0",
+  "description": "See which of your Claude sessions need you: a pane listing this project's sessions as needs you, working or quiet, with task progress. Reads no transcripts.",
+  "author": {
+    "name": "Akash Shivanand",
+    "url": "https://github.com/AkashShivanand"
+  },
+  "license": "MIT",
+  "keywords": [
+    "sessions",
+    "status",
+    "pane",
+    "permissions",
+    "multi-session"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "showStepNames": {
+      "type": "boolean",
+      "title": "Show step names",
+      "description": "Show the name of the task step a session is on. Off: only how many steps are done.",
+      "default": true
+    },
+    "notify": {
+      "type": "boolean",
+      "title": "Tell me when another session needs me",
+      "description": "Show a short notice in this session when another session of the project starts waiting on you.",
+      "default": true
+    },
+    "statusLine": {
+      "type": "boolean",
+      "title": "Count waiting sessions under the prompt",
+      "description": "Keep a line under the prompt while other sessions of the project are waiting on you.",
+      "default": true
+    },
+    "hideAfterHours": {
+      "type": "number",
+      "title": "Hide sessions quiet for (hours)",
+      "description": "Sessions with no activity for this many hours leave the board.",
+      "default": 36
+    },
+    "busyFile": {
+      "type": "string",
+      "title": "Busy file",
+      "description": "Optional. A file whose presence means something shared on this computer is in use. While it exists the pane says so. Leave empty to turn this off.",
+      "default": ""
+    },
+    "busyLabel": {
+      "type": "string",
+      "title": "Busy file heading",
+      "description": "The words shown while the busy file exists.",
+      "default": "Busy"
+    },
+    "linkedFolders": {
+      "type": "string",
+      "title": "Extra folders per project",
+      "description": "Optional. Folders outside a project whose sessions belong on its board, written as project folder name=folder, separated by commas.",
+      "default": ""
+    }
+  }
+}
