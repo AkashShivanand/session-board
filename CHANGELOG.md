@@ -4,8 +4,7 @@
 
 First public version. Rebuilt so each session reports its own status.
 
-- The pane works in terminal Claude Code. Desktop-app sessions report their status to
-  it; the desktop app does not show plugin panes yet.
+- Works in terminal Claude Code and the desktop app, not only the Mac desktop app.
 - Sees a session waiting at a permission prompt or a question.
 - Reads no transcripts and no application files. Runs no program.
 - New layout: sessions that need you are boxed and on top, the rest are quiet lines.

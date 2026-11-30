@@ -10,11 +10,8 @@ lists every session of the project you are in, with the ones that need you on to
 
 *The pane in terminal Claude Code, with sample sessions.*
 
-**Where you see it:** the pane and `/sessions` work in terminal Claude Code. The
-desktop app's Code tab does not show plugin panes or plugin commands yet, so there
-you get no pane; its sessions still report their status and appear on the board in
-your terminal. The VS Code panel is built for but not yet confirmed in a real
-session (see [Support](#support)).
+It works in terminal Claude Code and in the desktop app's Code tab. The VS Code panel
+is built for but not yet confirmed in a real session (see [Support](#support)).
 It tells you which session to go to; it cannot take you there.
 
 ## Install
@@ -57,8 +54,7 @@ is shown.
 
 No account, sign-in or setup is needed. Each of these works a minute after installing.
 
-1. **See a session stop for you.** Open two terminal Claude Code sessions in the same
-   project.
+1. **See a session stop for you.** Open two Claude Code sessions in the same project.
    In the first, ask Claude to do something that needs your permission, such as
    "create a file called notes.txt". In the second, run `/sessions`. The first
    session is boxed under "Needs you" with "Permission for Write". Answer the prompt
@@ -126,9 +122,7 @@ Set them in the config menu.
 - After you allow a long shell command or an MCP tool, the session can stay under
   "Needs you" until that command finishes. Watching those calls more closely would
   turn off moving them to the background.
-- The desktop app's Code tab shows no pane and no `/sessions` command: the app does
-  not show plugin panes or commands yet. Desktop sessions still appear on the board
-  in a terminal.
+- In the desktop app, a session's pane updates while that session is open.
 - A session has no title during its first turn. Until one arrives it is named by its
   worktree, or by when it started ("Started 01:10").
 - In the desktop app a session between turns shows as idle, never as closed: the app
@@ -148,6 +142,8 @@ Set them in the config menu.
   session's second turn.
 - **A session says "Not responding".** It reported that it was working and then sent
   nothing for a minute. Look at that session; it may have been closed or have hung.
+- **`/sessions` is not in the command list.** That session was open before the plugin
+  was installed or updated. Restart it, or run `/reload-plugins` in it.
 - **The pane was closed and will not come back.** Run `/sessions`.
 - **You want no notices.** Turn off "Tell me when another session needs me" and
   "Count waiting sessions under the prompt" in the options.
@@ -164,9 +160,9 @@ is still changing, so a Claude Code update can break it; fixes for breakage come
 first.
 
 Tested with Claude Code 2.1.331 on macOS: in real terminal sessions (the pane, a
-permission prompt, /exit, project matching), in real desktop-app sessions (their
-status on the board), and by automated tests for the terminal, desktop and VS Code
-panes. Not yet confirmed in a real VS Code session, or on Windows or Linux. Every push
-is validated and tested on Linux against the newest Claude Code.
+permission prompt, /exit, project matching), in real desktop-app sessions, and by
+automated tests for the terminal, desktop and VS Code panes. Not yet confirmed in a
+real VS Code session, or on Windows or Linux. Every push is validated and tested on
+Linux against the newest Claude Code.
 
 Licence: MIT.
