@@ -19,6 +19,8 @@ First public version. Rebuilt so each session reports its own status.
   subagents' calls finish beside it. Several prompts at once each keep their mark.
 - One row per session, even if two events at start raced to make its record.
 - `/sessions` always shows a fresh board.
+- A terminal window closed without `/exit` shows as closed, with its resume command,
+  a minute after its last heartbeat.
 - Folders match in any letter case on macOS and Windows. Linked folders can name a
   project by its full path.
 - A hide window longer than a week is honoured.

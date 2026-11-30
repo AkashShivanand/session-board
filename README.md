@@ -6,20 +6,9 @@ When you run several Claude Code sessions on one project, some of them stop and 
 for a permission, for an answer, for you. session-board is a pane beside the chat that
 lists every session of the project you are in, with the ones that need you on top.
 
-```
-Needs you · 1
-╭──────────────────────────────────────────╮
-│ Checkout flow fixes                   1m │
-│ Permission for Bash                      │
-│ Step 3 of 5 · Run the migration          │
-╰──────────────────────────────────────────╯
-Working · 1
-◐ Website redesign                      now
-  Step 1 of 6 · Redesign the first fold
-Quiet · 2
-○ Publish approved posts ×11            47m
-· Hosting setup                   closed 5h
-```
+![The session-board pane: one session boxed under "Needs you" asking permission for Bash at step 3 of 5, one session under "Working" at step 1 of 6, and three quiet sessions, one of them closed 5 hours ago](assets/pane.png)
+
+*The pane in terminal Claude Code, with sample sessions.*
 
 It works in the terminal, in the desktop app's Code tab and in the VS Code panel.
 It tells you which session to go to; it cannot take you there.
@@ -51,7 +40,8 @@ is shown.
   minute. The board would rather admit doubt than show a stale "working".
 - **Quiet.** Idle and closed sessions, one line each. A scheduled job that ran many
   times takes one line, its latest run. In a terminal, select a closed session to
-  copy the command that resumes it.
+  copy the command that resumes it. A terminal window closed without `/exit` shows
+  as closed a minute later.
 - **Without the pane.** A line under the prompt counts the other sessions waiting on
   you, and a short notice appears when one starts waiting.
 
@@ -153,7 +143,8 @@ is still changing, so a Claude Code update can break it; fixes for breakage come
 first.
 
 Tested with Claude Code 2.1.331 on macOS: in real sessions in the desktop app, in a
-real terminal session (loading, the pane, project matching), and by automated tests
+real terminal session (the pane, a permission prompt, /exit, project matching), and
+by automated tests
 for the terminal and VS Code. Every push is validated and tested against the newest
 Claude Code.
 

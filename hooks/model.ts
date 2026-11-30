@@ -153,6 +153,10 @@ function toRow(f: Found, now: number, me: string): BoardRow & { scheduled: boole
   // Outside a terminal the app ends a session's process between turns and
   // starts it again on the next prompt: to the person that session is idle.
   let state: RowState = r.state === 'closed' && r.surface !== 'terminal' ? 'idle' : r.state
+  // A terminal session beats while it is open, idle or not. One that went quiet
+  // without saying it ended had its window closed under it: it is closed.
+  const isGone = r.surface === 'terminal' && r.state === 'idle' && silentFor > SILENT_MS
+  if (isGone) state = 'closed'
   // Never a confident state that may be wrong: a session that said it was busy
   // and then went quiet is not shown as busy.
   if (r.state === 'working' && silentFor > SILENT_MS) state = silentFor > STOPPED_MS ? 'stopped' : 'silent'
@@ -170,7 +174,7 @@ function toRow(f: Found, now: number, me: string): BoardRow & { scheduled: boole
     ...(r.steps?.label ? { label: r.steps.label } : {}),
     at: Math.max(r.activityAt || 0, r.state === 'closed' ? f.mtime : 0) || f.mtime,
     ...(r.id === me ? { isMe: true } : {}),
-    ...(r.resume && state === 'closed' ? { resume: r.resume } : {}),
+    ...(state === 'closed' && (r.resume || isGone) ? { resume: r.resume ?? r.id } : {}),
     scheduled: r.scheduled === true,
   }
 }
