@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "See which of your Claude sessions need you: a pane listing this project's sessions as needs you, working or quiet, with task progress. Reads no transcripts.",
   "author": {
-    "name": "Akash Shivanand",
+    "name": "Akash Kumar",
     "url": "https://github.com/AkashShivanand"
   },
   "homepage": "https://github.com/AkashShivanand/session-radar",

@@ -2,7 +2,7 @@
   "name": "session-radar",
   "description": "session-radar: see which of your Claude sessions need you.",
   "owner": {
-    "name": "Akash Shivanand"
+    "name": "Akash Kumar"
   },
   "plugins": [
     {

@@ -224,7 +224,7 @@ only what is listed under [Privacy](#privacy-what-it-reads-writes-and-runs).
 
 ## Support
 
-Built and looked after by [Akash Shivanand](https://github.com/AkashShivanand), as
+Built and looked after by [Akash Kumar](https://github.com/AkashShivanand), as
 time allows. Questions and bugs: [open an issue](https://github.com/AkashShivanand/session-radar/issues).
 The plugin system it relies on is still changing, so a Claude Code update can break
 it; fixes for breakage come first.
@@ -249,5 +249,5 @@ calls. The hooks and the pane are in `hooks/register.tsx`. See
 </details>
 
 <div align="center">
-<sub>MIT licence · made by Akash Shivanand</sub>
+<sub>MIT licence · made by Akash Kumar</sub>
 </div>
