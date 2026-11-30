@@ -26,7 +26,7 @@ const MIN = 60_000
 type File = { text: string; mtimeMs: number }
 
 /** The engine beneath the plugin, from memory: a file system, a clock, a store, and this session. */
-function world(on: On, opts: { id?: string; root?: string; dataRules?: string[]; verdict?: 'allow' | 'ask' | 'deny' } = {}) {
+function world(on: On, opts: { id?: string; root?: string; dataRules?: string[]; verdict?: 'allow' | 'ask' | 'deny'; entry?: string } = {}) {
   const files = new Map<string, File>()
   const toasts: string[] = []
   const copied: string[] = []
@@ -39,7 +39,7 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
 
   // As the engine gives them: the hook environment has no HOME; the process environment does.
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
-  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/Users/x' : undefined }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/Users/x' : e.name === 'CLAUDE_CODE_ENTRYPOINT' ? opts.entry ?? 'cli' : undefined }))
   on('fs.exists', (_, e) => ({ value: files.has(e.path) || inDir(e.path).length > 0 }))
   on('fs.list', (_, e) => ({
     value: inDir(e.path ?? '').map(p => {
@@ -84,6 +84,9 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
   on('classic.SessionStart', () => ({}))
   on('classic.UserPromptSubmit', () => ({}))
   on('classic.PermissionRequest', () => ({}))
+  on('classic.PostToolUse', () => ({}))
+  on('classic.PostToolUseFailure', () => ({}))
+  on('classic.PermissionDenied', () => ({}))
 
   const mine = (id = opts.id ?? ME) => {
     for (const [path, f] of files) {
@@ -101,7 +104,7 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
       mtimeMs: now - agoMs,
     })
   }
-  return { files, toasts, copied, status, states, clock, mine, other }
+  return { files, toasts, copied, status, states, clock, mine, other, opts }
 }
 
 const start = ($: Engine) =>
@@ -126,16 +129,16 @@ test('a session writes its own status as events fire, and never what a tool was 
   await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'psql -f drop-everything.sql' } })
   expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'permission', tool: 'Bash' } })
 
-  // The person allowed it and the tool is running: nothing waits on them now.
-  await $.tool.run({ tool: 'Bash', command: 'psql -f drop-everything.sql', tool_use_id: 'u1' })
+  // The person allowed it and the command ran: nothing waits on them now.
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'psql -f drop-everything.sql' }, tool_response: {}, tool_use_id: 'u1' })
   expect(w.mine()?.state).toBe('working')
   expect(w.mine()?.needs).toBeUndefined()
 
   await $.turn.complete({ answer: 'Done.', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' })
   expect(w.mine()?.state).toBe('idle')
 
-  await $.session.end({ reason: 'other', sessionId: ME, resume: { id: ME } })
-  expect(w.mine()).toMatchObject({ state: 'closed', resume: ME })
+  await $.session.end({ reason: 'other', sessionId: ME, resume: { id: 'resume-me' } })
+  expect(w.mine()).toMatchObject({ state: 'closed', resume: 'resume-me' })
 
   const everything = [...w.files.values()].map(f => f.text).join('\n')
   expect(everything).not.toContain('drop-everything')
@@ -148,24 +151,29 @@ test('an ask the mode answers by itself never shows; one still held does, and cl
   await $.turn.start({ text: '', turnId: 't1' })
 
   // Auto mode: the engine's verdict is "ask", then the mode judges it by itself, however long that takes.
-  await $.tool.check({ tool: 'Bash', input: { command: 'ls' } })
+  await $.tool.check({ tool: 'Bash', input: { command: 'ls' }, tool_use_id: 'u2' })
   await $.tool.judge({ tool: 'Bash', input: { command: 'ls' }, isReadOnly: true, tool_use_id: 'u2' })
   await w.clock.advance(30_000)
-  await $.tool.run({ tool: 'Bash', command: 'ls', tool_use_id: 'u2' })
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: {}, tool_use_id: 'u2' })
   expect(w.mine()?.state).toBe('working')
   expect(w.states).not.toContain('needs-you')
 
-  await $.tool.check({ tool: 'Edit', input: {} })
+  // A plugin's own query of the verdict is no prompt.
+  await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf build' } })
+  await w.clock.advance(5_000)
+  expect(w.states).not.toContain('needs-you')
+
+  await $.tool.check({ tool: 'Edit', input: {}, tool_use_id: 'e9' })
   await w.clock.advance(5_000)
   expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'permission', tool: 'Edit' } })
   // Denied: the call ends without the tool ever running.
-  await $.tool.call({ tool: 'Edit', file_path: '/x', old_string: 'a', new_string: 'b' })
+  await $.classic.PermissionDenied({ tool_name: 'Edit', tool_input: {}, tool_use_id: 'e9', reason: 'denied' })
   expect(w.mine()?.state).toBe('working')
 
-  await $.tool.check({ tool: 'AskUserQuestion', input: {} })
+  await $.tool.check({ tool: 'AskUserQuestion', input: {}, tool_use_id: 'q1' })
   await w.clock.advance(5_000)
   expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'question', tool: 'AskUserQuestion' } })
-  await $.tool.call({ tool: 'AskUserQuestion', questions: [] })
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [], tool_use_id: 'q1' })
   expect(w.mine()?.state).toBe('working')
 })
 
@@ -321,7 +329,7 @@ test('a project board ignores home-folder sessions, matches folders in any case,
   await ui.unmount()
 })
 
-test('a prompt stays marked while other calls finish beside it, and clears when its own call runs', async ($, on) => {
+test('a prompt stays marked while other calls finish beside it, and clears when its own call is done', async ($, on) => {
   const w = world(on, { verdict: 'ask' })
   await start($)
   await $.turn.start({ text: '', turnId: 't1' })
@@ -333,9 +341,12 @@ test('a prompt stays marked while other calls finish beside it, and clears when 
   await $.tool.run({ tool: 'Read', file_path: '/a', tool_use_id: 'r1', agentId: 'helper' })
   await $.tool.call({ tool: 'Read', file_path: '/b', tool_use_id: 'g1', agentId: 'helper' })
   await $.tool.run({ tool: 'Bash', command: 'ls', tool_use_id: 'b2', agentId: 'helper' })
-  expect(w.mine()?.state).toBe('needs-you')
+  await $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: 'r1', agent_id: 'helper' })
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'b2', agent_id: 'helper' })
+  await $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: 'g1', agent_id: 'helper' })
+  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { tool: 'Bash' } })
 
-  await $.tool.run({ tool: 'Bash', command: 'make deploy', tool_use_id: 'b1' })
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'make deploy' }, tool_response: {}, tool_use_id: 'b1' })
   expect(w.mine()?.state).toBe('working')
 })
 
@@ -349,7 +360,7 @@ test('two asks at once: each keeps its own wait, and the mark lasts until both a
   expect(w.mine()?.state).toBe('needs-you')
   await $.tool.run({ tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b', tool_use_id: 'e1' })
   expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { tool: 'Write' } })
-  await $.tool.call({ tool: 'Write', file_path: '/b', content: '', tool_use_id: 'w1' })
+  await $.tool.run({ tool: 'Write', file_path: '/b', content: '', tool_use_id: 'w1' })
   expect(w.mine()?.state).toBe('working')
 })
 
@@ -399,4 +410,85 @@ test('a terminal closed without /exit shows as closed, with its resume command, 
   await ui.press({ key: 'resume-shut' })
   await ui.unmount()
   expect(w.copied).toEqual(['claude --resume shut'])
+})
+
+test('task steps survive the process starting again, and a subagent\'s list is not the session\'s', async ($, on) => {
+  const w = world(on)
+  // The record the previous process of this session left, moments ago.
+  w.other('mine', { id: ME, title: 'Steps', state: 'working', steps: { done: 1, total: 3, label: 'Build' } }, 5_000)
+  await start($)
+  expect(w.mine()).toMatchObject({ state: 'working', steps: { done: 1, total: 3, label: 'Build' } })
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', advance: true })
+  expect(w.mine()?.steps).toMatchObject({ done: 2, total: 3 })
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'Helper step', status: 'in_progress', activeForm: 'Helper step' }], agentId: 'helper' })
+  expect(w.mine()?.steps).toMatchObject({ done: 2, total: 3 })
+})
+
+test('a stale record starts idle, a /clear keeps the surface, and resume ids are checked before copying', async ($, on) => {
+  const w = world(on)
+  w.other('mine', { id: ME, state: 'working' }, 5 * MIN)
+  w.other('odd', { title: 'Odd id', state: 'closed', surface: 'terminal', resume: 'x; rm -rf ~' }, MIN)
+  await start($)
+  expect(w.mine()?.state).toBe('idle')
+
+  await $.session.end({ reason: 'clear', sessionId: ME, resume: { id: ME } })
+  w.opts.id = 'after-clear'
+  await $.classic.UserPromptSubmit({ prompt: 'next', session_title: 'After clear' })
+  expect(w.mine('after-clear')).toMatchObject({ surface: 'terminal', title: 'After clear' })
+
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'resume-odd' })
+  await ui.unmount()
+  expect(w.copied).toEqual([])
+})
+
+test('a terminal closed at a prompt leaves "Needs you" a minute later', async ($, on) => {
+  const w = world(on)
+  w.other('gone', { title: 'Closed at a prompt', state: 'needs-you', needs: { kind: 'permission', tool: 'Bash' }, surface: 'terminal' }, 2 * MIN)
+  await start($)
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const text = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  expect(text).not.toContain('Needs you')
+  expect(text).toContain('closed 2m')
+  await ui.unmount()
+  expect(w.status.at(-1)).toBeUndefined()
+})
+
+test('a folder holding projects is not one: only a repository takes in the sessions inside it', async ($, on) => {
+  const w = world(on, { root: '/Users/x/work/shop' })
+  w.files.set('/Users/x/work/shop/.git/HEAD', { text: 'ref', mtimeMs: Date.now() })
+  w.other('docs', { title: 'All my work', root: '/Users/x/work' })
+  w.other('src', { title: 'Inside the repo', root: '/Users/x/work/shop/src' })
+  w.other('blog', { title: 'Another project', root: '/Users/x/work/blog' })
+  await start($)
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const text = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  expect(text).toContain('Inside the repo')
+  expect(text).not.toContain('All my work')
+  expect(text).not.toContain('Another project')
+  await ui.unmount()
+})
+
+test('a scripted run shows as closed when it ends; a titled session that loops is not a scheduled job', async ($, on) => {
+  const w = world(on, { entry: 'sdk-cli' })
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  expect(w.mine()?.surface).toBe('script')
+  await $.classic.UserPromptSubmit({ prompt: 'go', session_title: 'Nightly report' })
+  await $.classic.UserPromptSubmit({ prompt: 'again', source: 'schedule_wakeup' })
+  expect(w.mine()?.scheduled).toBeUndefined()
+
+  w.other('ran', { title: 'Script that ran', state: 'closed', surface: 'script', resume: 'ran' }, 3 * MIN)
+  w.other('u1', { state: 'closed', surface: 'terminal', resume: 'u1', startedAt: new Date(2026, 10, 29, 9, 5).getTime() }, 2 * MIN)
+  w.other('u2', { state: 'working', startedAt: new Date(2026, 10, 29, 9, 5).getTime() }, 5_000)
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const text = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  expect(text).toContain('closed 3m')
+  // Two untitled sessions started the same minute are two sessions, not one.
+  expect(await ui.findAll({ key: 'u1' })).toHaveLength(1)
+  expect(await ui.findAll({ key: 'u2' })).toHaveLength(1)
+  await ui.unmount()
 })

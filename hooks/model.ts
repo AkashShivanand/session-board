@@ -58,6 +58,19 @@ export function applyTaskTool(items: readonly Item[], tool: string, input: Recor
   return undefined
 }
 
+/**
+ * The steps again from what a record kept, after the process restarted (the
+ * desktop app starts one per turn). Only the current step's name was kept, so
+ * the others come back nameless: enough to count and to advance.
+ */
+export function itemsFromSteps(steps: Rec['steps']): Item[] {
+  if (!steps) return []
+  return Array.from({ length: steps.total }, (_, i) => ({
+    content: i === steps.done ? steps.label ?? '' : '',
+    status: i < steps.done ? 'completed' : i === steps.done ? 'in_progress' : 'pending',
+  }))
+}
+
 export function stepsOf(items: readonly Item[], withLabel: boolean): Rec['steps'] {
   const live = items.filter(i => i.status !== 'deleted')
   if (live.length === 0) return undefined
@@ -79,7 +92,8 @@ const inside = (path: string, folder: string) =>
   path === folder || path.startsWith(`${folder}/`) || path.startsWith(`${folder}\\`)
 
 /** macOS and Windows treat "Work" and "work" as one folder; Linux does not. */
-const fold = (path: string, home: string) => (/^\/Users\/|^[A-Za-z]:/.test(home) ? path.toLowerCase() : path)
+const fold = (path: string, home: string) =>
+  (/^\/Users\/|^[A-Za-z]:/.test(home) ? path.toLowerCase() : path).replace(/\\/g, '/')
 
 /**
  * The home folder, the folders above it and a drive's top: a session opened
@@ -89,15 +103,36 @@ const isBroad = (folder: string, home: string) =>
   /^([A-Za-z]:)?[\\/]*$/.test(folder) || (home !== '' && inside(home, folder))
 
 /**
- * Same project: one folder is the other, or lies inside it, or inside a folder
- * linked to it. The home folder and those above it never contain a project.
+ * Same project: one folder is the other, or lies inside a folder linked to it,
+ * or one lies inside the other and the outer one is a repository (it holds
+ * .git). A plain folder such as ~/Documents holds many projects, not one; the
+ * home folder and those above it never contain a project.
  */
-export function belongs(theirs: string, mine: string, linked: readonly string[], home = ''): boolean {
+export function belongs(theirs: string, mine: string, linked: readonly string[], home = '', repos?: ReadonlySet<string>): boolean {
   const [t, m, h] = [theirs, mine, home].map(p => fold(p, home)) as [string, string, string]
   if (t === m) return true
-  return (!isBroad(m, h) && inside(t, m))
-    || (!isBroad(t, h) && inside(m, t))
+  const isProject = (folder: string) => !isBroad(folder, h) && (!repos || repos.has(folder))
+  return (inside(t, m) && isProject(m))
+    || (inside(m, t) && isProject(t))
     || linked.some(folder => inside(t, fold(folder, home)))
+}
+
+/** A folder as the board compares it: one spelling for one folder. */
+export const folded = fold
+
+/**
+ * The folders whose being a repository decides what joins this board: this one
+ * and those holding it, as written (to look in) and as compared.
+ */
+export function containers(found: readonly Found[], mine: string, home: string): { path: string; key: string }[] {
+  const m = fold(mine, home)
+  const h = fold(home, home)
+  const out = new Map<string, string>([[m, mine]])
+  for (const f of found) {
+    const t = fold(f.rec.root, home)
+    if (t !== m && inside(m, t)) out.set(t, f.rec.root)
+  }
+  return [...out].filter(([key]) => !isBroad(key, h)).map(([key, path]) => ({ path, key }))
 }
 
 const expand = (path: string, home: string) => trimRoot(path.replace(/^~(?=$|[\\/])/, home))
@@ -147,15 +182,16 @@ export function nameOf(r: Rec): string {
   return r.title || r.worktree || (r.scheduled ? 'Scheduled run' : `Started ${clock(r.startedAt)}`)
 }
 
-function toRow(f: Found, now: number, me: string): BoardRow & { scheduled: boolean } {
+function toRow(f: Found, now: number, me: string): BoardRow & { scheduled: boolean; titled: boolean } {
   const r = f.rec
   const silentFor = now - f.mtime
   // Outside a terminal the app ends a session's process between turns and
   // starts it again on the next prompt: to the person that session is idle.
-  let state: RowState = r.state === 'closed' && r.surface !== 'terminal' ? 'idle' : r.state
-  // A terminal session beats while it is open, idle or not. One that went quiet
-  // without saying it ended had its window closed under it: it is closed.
-  const isGone = r.surface === 'terminal' && r.state === 'idle' && silentFor > SILENT_MS
+  const isEnded = r.surface === 'terminal' || r.surface === 'script'
+  let state: RowState = r.state === 'closed' && !isEnded ? 'idle' : r.state
+  // A terminal session beats while it is open, idle or waiting. One that went
+  // quiet without saying it ended had its window closed under it: it is closed.
+  const isGone = r.surface === 'terminal' && (r.state === 'idle' || r.state === 'needs-you') && silentFor > SILENT_MS
   if (isGone) state = 'closed'
   // Never a confident state that may be wrong: a session that said it was busy
   // and then went quiet is not shown as busy.
@@ -167,6 +203,7 @@ function toRow(f: Found, now: number, me: string): BoardRow & { scheduled: boole
   return {
     id: r.id,
     title: nameOf(r),
+    titled: Boolean(r.title),
     state,
     ...(needs ? { needs } : {}),
     done: r.steps?.done ?? 0,
@@ -186,6 +223,8 @@ export type BuildInput = {
   me: string
   hideMs: number
   home?: string
+  /** Folders known to be repositories, folded; absent: every folder counts as one. */
+  repos?: ReadonlySet<string>
 }
 
 /** The rows of one project, ordered and folded, and how many of them need the person. */
@@ -197,7 +236,7 @@ export function build(found: readonly Found[], ctx: BuildInput): { board: Omit<B
     if (!seen || f.mtime > seen.mtime) newest.set(f.rec.id, f)
   }
   const drafts = [...newest.values()]
-    .filter(f => belongs(f.rec.root, ctx.root, ctx.linked, ctx.home) && ctx.now - f.mtime <= ctx.hideMs)
+    .filter(f => belongs(f.rec.root, ctx.root, ctx.linked, ctx.home, ctx.repos) && ctx.now - f.mtime <= ctx.hideMs)
     .map(f => toRow(f, ctx.now, ctx.me))
 
   // A scheduled job's runs take one row, the latest. A run that needs the person keeps its own.
@@ -209,14 +248,14 @@ export function build(found: readonly Found[], ctx: BuildInput): { board: Omit<B
     const top = latest.get(d.title)
     if (!top || d.at > top.at) latest.set(d.title, d)
   }
-  const live = new Set(drafts.filter(d => !isQuiet(d.state) || d.state === 'idle').map(d => d.title))
+  const live = new Set(drafts.filter(d => d.titled && (!isQuiet(d.state) || d.state === 'idle')).map(d => d.title))
   const rows: BoardRow[] = []
   for (const d of drafts) {
     const isLatest = d.scheduled && latest.get(d.title) === d
     if (d.scheduled && !isLatest && d.state !== 'needs-you') continue
     // A resumed session starts a new record; its ended one would show twice.
-    if (!d.scheduled && (d.state === 'closed' || d.state === 'stopped') && live.has(d.title)) continue
-    const { scheduled, ...row } = d
+    if (!d.scheduled && d.titled && (d.state === 'closed' || d.state === 'stopped') && live.has(d.title)) continue
+    const { scheduled, titled, ...row } = d
     const runs = isLatest ? count.get(d.title) ?? 1 : 1
     rows.push(runs > 1 ? { ...row, runs } : row)
   }

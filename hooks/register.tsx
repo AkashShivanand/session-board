@@ -9,7 +9,8 @@ import type { EngineInterface, PluginOptions, Register } from 'claude-code'
 
 import type { Board, BoardRow, Rec } from '../types'
 import {
-  BEAT_MS, FREE_MS, ago, applyTaskTool, build, isQuiet, linkedTo, parseRec, stepsOf, trimRoot, worktreeOf,
+  BEAT_MS, FREE_MS, SILENT_MS, ago, applyTaskTool, build, containers, isQuiet, itemsFromSteps, linkedTo, parseRec,
+  stepsOf, trimRoot, worktreeOf,
 } from './model'
 import type { Found, Item } from './model'
 
@@ -27,6 +28,15 @@ const BACKGROUND_EVERY = 3
  */
 const ASK_GRACE_MS = 4_000
 const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode'])
+/**
+ * The only calls this plugin stands in. A hook on a tool's call turns off what
+ * carries its output past the hook (moving a running command to the
+ * background, an MCP server's live output), so the plugin hooks the task-list
+ * and question tools, which have none of that, and nothing else.
+ */
+const WATCHED = ['TodoWrite', 'TaskCreate', 'TaskUpdate', 'AskUserQuestion', 'ExitPlanMode', /update_plan$/, /turn__wrap_up$/] as const
+/** Tools whose start says at once that their prompt was answered: none streams or moves to the background. */
+const PROMPTED = ['Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch'] as const
 /** A question tool also passes the permission check as an "ask": it is still a question. */
 const needsFor = (tool: string): NonNullable<Rec['needs']> => ({ kind: QUESTION_TOOLS.has(tool) ? 'question' : 'permission', tool })
 
@@ -46,7 +56,7 @@ type Config = {
 
 function readConfig(o: PluginOptions): Config {
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
-  const hours = typeof o.hideAfterHours === 'number' && o.hideAfterHours > 0 ? o.hideAfterHours : 36
+  const hours = typeof o.hideAfterHours === 'number' && o.hideAfterHours > 0 ? Math.min(o.hideAfterHours, 720) : 36
   return {
     stepNames: o.showStepNames !== false,
     hideMs: hours * 3_600_000,
@@ -65,6 +75,12 @@ let config: Config = readConfig({})
 let dir: string | undefined
 let home = ''
 let me: Me | undefined
+/** Where this process draws: kept for the records made after a /clear, when no session.start fires. */
+let surface = 'app'
+/** Which folders are repositories, asked once each. */
+const repoCache = new Map<string, boolean>()
+/** This session's writes, one after another, so an older write never lands after a newer one. */
+let writes: Promise<void> = Promise.resolve()
 let beat: Cancel | undefined
 let poll: Cancel | undefined
 /** This session's record while it is being made: events that arrive together share one. */
@@ -91,7 +107,7 @@ async function folder($: EngineInterface): Promise<string> {
   const data = env.CLAUDE_PLUGIN_DATA
   if (!data) throw new Error('no data folder')
   // The hook environment names the session and the plugin, not the person's home.
-  home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? ''
+  home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
   dir = `${data}/sessions`
   return dir
 }
@@ -123,7 +139,8 @@ async function snapshot($: EngineInterface): Promise<{ found: Found[]; free: str
     let hit = cache.get(entry.name)
     if (!hit || hit.mtime !== entry.mtimeMs) {
       hit = { mtime: entry.mtimeMs, rec: parseRec(await $.fs.read(`${where}/${entry.name}`)) }
-      cache.set(entry.name, hit)
+      // A file read while it was being written is read again next time.
+      if (hit.rec) cache.set(entry.name, hit)
     }
     if (hit.rec) found.push({ name: entry.name, mtime: entry.mtimeMs, rec: hit.rec })
   }
@@ -157,12 +174,18 @@ async function claim($: EngineInterface, id: string): Promise<Me> {
     ?? `${id.replace(/[^A-Za-z0-9_-]/g, '-')}.json`
   const root = await $.session.root()
   const worktree = worktreeOf(root)
+  // The process may have started again mid-turn (a reload, a respawn): a
+  // record written moments ago still tells what the session is doing.
+  const isFresh = earlier !== undefined && now - earlier.mtime < SILENT_MS
+  const state: Rec['state'] = earlier && isFresh && earlier.rec.state !== 'closed' ? earlier.rec.state : 'idle'
   const rec: Rec = earlier
-    ? { ...earlier.rec, state: earlier.rec.state === 'closed' ? 'idle' : earlier.rec.state }
+    ? { ...earlier.rec, state }
     : { v: 1, id, root: trimRoot(root), state: 'idle', startedAt: now, activityAt: now }
+  if (state !== 'needs-you') delete rec.needs
   delete rec.resume
+  rec.surface = surface
   if (worktree) rec.worktree = worktree
-  me = { id, file, rec, items: [], isTurnRunning: false }
+  me = { id, file, rec, items: itemsFromSteps(earlier?.rec.steps), isTurnRunning: state === 'working' || state === 'needs-you' }
   return me
 }
 
@@ -172,13 +195,22 @@ async function isRestricted($: EngineInterface): Promise<boolean> {
   return dataRules === undefined || dataRules.length > 0
 }
 
+function write($: EngineInterface, path: string, text: string): Promise<void> {
+  const next = writes.then(() => $.fs.write(path, text))
+  writes = next.catch(() => undefined)
+  return next
+}
+
 async function save($: EngineInterface, m: Me, isActivity = true): Promise<void> {
   if (isActivity) m.rec.activityAt = Date.now()
   const restricted = await isRestricted($)
   const { title, steps: _, ...rest } = m.rec
   const steps = stepsOf(m.items, config.stepNames && !restricted)
   const out: Rec = { ...rest, ...(title && !restricted ? { title } : {}), ...(steps ? { steps } : {}) }
-  await $.fs.write(`${await folder($)}/${m.file}`, JSON.stringify(out))
+  const path = `${await folder($)}/${m.file}`
+  // A record let go (its conversation cleared) is never written again.
+  if (m !== me) return
+  await write($, path, JSON.stringify(out))
 }
 
 async function setState($: EngineInterface, state: Rec['state'], needs?: Rec['needs']): Promise<void> {
@@ -195,7 +227,7 @@ async function setState($: EngineInterface, state: Rec['state'], needs?: Rec['ne
  * finishes beside it (a subagent's, say) does not clear the mark. Keyed by
  * tool use id, or by tool name where the event carries none.
  */
-type Ask = { tool: string; needs: NonNullable<Rec['needs']>; isShown: boolean; timer?: Cancel }
+type Ask = { tool: string; needs: NonNullable<Rec['needs']>; isShown: boolean; timer?: Cancel; agent?: string }
 const asks = new Map<string, Ask>()
 let askCount = 0
 const NAMED = 'tool:'
@@ -210,9 +242,9 @@ function askOf(tool: string, id?: string, isShownOnly = false): string | undefin
   return undefined
 }
 
-function openAsk(tool: string, id?: string): Ask {
+function openAsk(tool: string, id?: string, agent?: string): Ask {
   const key = askOf(tool, id) ?? id ?? `${NAMED}${tool}:${(askCount += 1)}`
-  const ask = asks.get(key) ?? { tool, needs: needsFor(tool), isShown: false }
+  const ask = asks.get(key) ?? { tool, needs: needsFor(tool), isShown: false, ...(agent ? { agent } : {}) }
   asks.set(key, ask)
   return ask
 }
@@ -241,9 +273,27 @@ async function endAsk($: EngineInterface, tool: string, id?: string): Promise<vo
   await showAsks($)
 }
 
-function dropAsks(): void {
-  for (const a of asks.values()) a.timer?.cancel()
-  asks.clear()
+/** Drop the asks of the main loop, or of every loop: a background subagent's prompt can outlast the turn. */
+function dropAsks(isAll = true): void {
+  for (const [key, a] of asks) {
+    if (!isAll && a.agent) continue
+    a.timer?.cancel()
+    asks.delete(key)
+  }
+}
+
+/** Which of the folders that decide this board are repositories, asked once each. */
+async function repos($: EngineInterface, found: Found[], root: string): Promise<Set<string>> {
+  const out = new Set<string>()
+  for (const { path, key } of containers(found, root, home)) {
+    let isRepo = repoCache.get(key)
+    if (isRepo === undefined) {
+      isRepo = await $.fs.exists(`${path}/.git`)
+      repoCache.set(key, isRepo)
+    }
+    if (isRepo) out.add(key)
+  }
+  return out
 }
 
 async function heartbeat($: EngineInterface): Promise<void> {
@@ -286,10 +336,11 @@ async function readBoard($: EngineInterface): Promise<void> {
     const id = await $.session.id()
     // A record of this session left in a second file, by two events racing at start: empty it.
     for (const f of found) {
-      if (me && f.rec.id === me.id && f.name !== me.file) await $.fs.write(`${await folder($)}/${f.name}`, '')
+      if (me && f.rec.id === me.id && f.name !== me.file) await write($, `${await folder($)}/${f.name}`, '')
     }
     const { board: next, needing } = build(found.filter(f => !me || f.rec.id !== me.id || f.name === me.file), {
       now: Date.now(), root, linked: linkedTo(root, config.linked, home), me: id, hideMs: config.hideMs, home,
+      repos: await repos($, found, root),
     })
     const busy = await busyFile($)
     await update($, board, () => ({ ...next, ...(busy ? { busy } : {}) }))
@@ -324,14 +375,13 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await quiet(async () => {
+      // A terminal session that ends has been closed by the person; so has a
+      // scripted run (-p, the SDK). In the apps the host ends the process
+      // between turns, and the session lives on.
+      const isScript = !e.surface && (await $.env.get('CLAUDE_CODE_ENTRYPOINT'))?.startsWith('sdk') === true
+      surface = e.surface ?? (isScript ? 'script' : 'app')
       const m = await mine($)
-      // A terminal session that ends has been closed by the person. Anywhere
-      // else the host ends the process between turns, and the session lives on.
-      m.rec.surface = e.surface ?? 'app'
-      m.isTurnRunning = 'isTurnRunning' in e && e.isTurnRunning === true
-      // The module can be loaded again in the middle of a turn: a prompt that
-      // was open then is still open.
-      if (!(m.isTurnRunning && m.rec.state === 'needs-you')) m.rec.state = m.isTurnRunning ? 'working' : 'idle'
+      m.rec.surface = surface
       await save($, m)
       beat?.cancel()
       beat = $.clock.every(BEAT_MS, () => quiet(() => heartbeat($)))
@@ -364,7 +414,9 @@ export const register: Register = (on, options) => {
   on('classic.UserPromptSubmit', async ($, e, next) => {
     await quiet(async () => {
       const m = await mine($)
-      const isScheduled = e.source === 'schedule_wakeup'
+      // A schedule's own run starts with a scheduled prompt; a session that
+      // already had a title and later loops on a timer is not a scheduled job.
+      const isScheduled = e.source === 'schedule_wakeup' && !m.rec.title
       const title = e.session_title?.slice(0, 80)
       if ((!title || title === m.rec.title) && (!isScheduled || m.rec.scheduled)) return
       if (title) m.rec.title = title
@@ -387,7 +439,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {
       await quiet(async () => {
-        dropAsks()
+        dropAsks(false)
         ;(await mine($)).isTurnRunning = false
         await setState($, 'idle')
       })
@@ -400,9 +452,11 @@ export const register: Register = (on, options) => {
   // the mark is set only if the call is still held a moment later.
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e)
-    if (verdict.decision === 'ask') {
+    // Only a real call has an id: a plugin's query, or a call that goes straight
+    // to its server, puts no prompt in front of the person.
+    if (verdict.decision === 'ask' && e.tool_use_id) {
       await quiet(async () => {
-        const ask = openAsk(e.tool, e.tool_use_id)
+        const ask = openAsk(e.tool, e.tool_use_id, e.agentId)
         ask.timer?.cancel()
         if (!ask.isShown) ask.timer = $.clock.after(ASK_GRACE_MS, () => quiet(() => showAsk($, ask)))
       })
@@ -427,26 +481,43 @@ export const register: Register = (on, options) => {
   on('classic.PermissionRequest', async ($, e, next) => {
     await quiet(async () => {
       const waiting = [...asks.entries()].find(([, a]) => a.tool === e.tool_name && !a.isShown)?.[0]
-      const ask = (waiting && asks.get(waiting)) || openAsk(e.tool_name)
+      const ask = (waiting && asks.get(waiting)) || openAsk(e.tool_name, undefined, e.agent_id)
       await showAsk($, ask)
     })
     return next(e)
   })
 
-  // The tool is running: whatever it asked has been answered.
-  on('tool.run', async ($, e, next) => {
+  // The tool is running: whatever it asked has been answered. Only for tools
+  // that neither stream nor move to the background (see PROMPTED).
+  on('tool.run', { tool: PROMPTED }, async ($, e, next) => {
     await quiet(() => endAsk($, e.tool, e.tool_use_id))
     return next(e)
   })
 
-  on('tool.call', async ($, e, next) => {
-    if (QUESTION_TOOLS.has(e.tool)) await quiet(() => showAsk($, openAsk(e.tool, e.tool_use_id)))
+  // Every other call is over when the engine reports it done, failed or
+  // refused: these only watch, and change nothing about the call.
+  on('classic.PostToolUse', async ($, e, next) => {
+    await quiet(() => endAsk($, e.tool_name, e.tool_use_id))
+    return next(e)
+  })
+  on('classic.PostToolUseFailure', async ($, e, next) => {
+    await quiet(() => endAsk($, e.tool_name, e.tool_use_id))
+    return next(e)
+  })
+  on('classic.PermissionDenied', async ($, e, next) => {
+    await quiet(() => endAsk($, e.tool_name, e.tool_use_id))
+    return next(e)
+  })
+
+  on('tool.call', { tool: WATCHED }, async ($, e, next) => {
+    if (QUESTION_TOOLS.has(e.tool)) await quiet(() => showAsk($, openAsk(e.tool, e.tool_use_id, e.agentId)))
     try {
       return await next(e)
     } finally {
-      // Allowed, denied or failed, the call is over: nothing of its own waits on the person now.
       await quiet(async () => {
         await endAsk($, e.tool, e.tool_use_id)
+        // A subagent's task list is its own, not the session's.
+        if (e.agentId) return
         const m = await mine($)
         const raw = e as unknown as Record<string, unknown>
         const input = (typeof raw.input === 'object' && raw.input !== null ? raw.input : raw) as Record<string, unknown>
@@ -466,13 +537,14 @@ export const register: Register = (on, options) => {
       if (e.reason === 'clear') {
         // The conversation is gone and the process goes on under a new id:
         // free the file, and the next event makes a fresh record.
-        await $.fs.write(`${await folder($)}/${me.file}`, '')
+        const file = me.file
         me = undefined
+        await write($, `${await folder($)}/${file}`, '')
         return
       }
       me.rec.state = 'closed'
       delete me.rec.needs
-      me.rec.resume = e.sessionId
+      me.rec.resume = e.resume?.id ?? e.sessionId
       await save($, me, false)
     })
     return next(e)
@@ -500,6 +572,8 @@ export const register: Register = (on, options) => {
     const rest = b.rows.filter(r => isQuiet(r.state))
     const here = (r: BoardRow) => (r.isMe ? <Text dimColor> · here</Text> : null)
     const copy = (r: BoardRow) => async (press: { surface: Parameters<typeof $.ui.copy>[0]['surface'] }) => {
+      // The id comes from a file: only a plain id goes into a shell command.
+      if (!/^[\w-]+$/.test(r.resume ?? '')) return
       const done = await $.ui.copy({ text: `claude --resume ${r.resume}`, surface: press.surface })
       $.ui.toast(done.isCopied ? 'Resume command copied' : `claude --resume ${r.resume}`)
     }

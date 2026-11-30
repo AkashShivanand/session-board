@@ -10,7 +10,8 @@ lists every session of the project you are in, with the ones that need you on to
 
 *The pane in terminal Claude Code, with sample sessions.*
 
-It works in the terminal, in the desktop app's Code tab and in the VS Code panel.
+It is made for terminal Claude Code, the desktop app's Code tab and the VS Code panel
+(see [Support](#support) for what has been tested where).
 It tells you which session to go to; it cannot take you there.
 
 ## Install
@@ -27,7 +28,9 @@ Or from a terminal:
 claude plugin install session-board --marketplace AkashShivanand/session-board
 ```
 
-Needs Claude Code 2.1.331 or later; an older Claude Code does not load it. Sessions
+There is nothing to set up: every option has a default, so you can ignore a notice
+that its options are "not yet set". Needs Claude Code 2.1.331 or later; an older
+Claude Code does not load it. Sessions
 that were already open show up after they restart. Nothing from before the install
 is shown.
 
@@ -73,14 +76,19 @@ This is the whole list.
   about, how many task steps are done and the name of the current step, whether a
   schedule started it, whether it runs in a terminal, and two times.
 - **Keeps** that file for as long as the session is on the board. 36 hours after a
-  session's last activity (you can change the number) its file is emptied. Clearing a
+  session last ran (you can change the number) its file is emptied. Clearing a
   conversation empties it at once. Nothing is kept anywhere else.
-- **Reads** those files, and nothing else. It never opens a transcript. It also reads
-  the `HOME` setting of Claude Code's own process, to know which folder is your home.
+- **Reads** those files. It never opens a transcript. It also reads two settings of
+  Claude Code's own process: `HOME`, to know your home folder, and
+  `CLAUDE_CODE_ENTRYPOINT`, to tell a scripted run from an interactive one. To decide
+  whether a session in a subfolder belongs to a project, it checks whether the
+  project folder holds a `.git` folder (it does not open it).
 - **Runs** no program and makes no network request.
 - **Never stores** what you typed, what a tool was asked to run, or any file path
   other than the project folder.
-- **Never changes** what a session does. Every hook passes its event on untouched.
+- **Never changes** what a session does. Every hook passes its event on untouched. It
+  steps into no tool call except the task-list and question tools, so moving a running
+  command to the background and live tool output work as they always do.
 
 The title and the step name are the only words that come from a conversation. Both
 are cut to 80 characters. Turn step names off in the options if you prefer. When your
@@ -98,7 +106,7 @@ Set them in the config menu.
 | Show step names | Show the task step a session is on, not only the count | on |
 | Tell me when another session needs me | A short notice in this session | on |
 | Count waiting sessions under the prompt | A line under the prompt | on |
-| Hide sessions quiet for (hours) | When a quiet session leaves the board | 36 |
+| Hide sessions that have not run for (hours) | When a session leaves the board and its status is erased (at most 720) | 36 |
 | Busy file | A file whose presence means something shared is in use | empty |
 | Busy file heading | The words shown while that file exists | Busy |
 | Extra folders per project | `project=folder`, comma separated. The project is its folder name, or its full path (`~/work/site=~/shared`) when two projects share a name | empty |
@@ -108,6 +116,13 @@ Set them in the config menu.
 - It only knows sessions that have the plugin loaded.
 - A session opened in your home folder is not part of any project. Its board shows
   only other sessions opened in the home folder itself.
+- A session in a subfolder joins its project's board only when the project is a git
+  repository. A folder that holds several projects, such as `~/Documents`, is not
+  one project: a session opened there shows only sessions opened in that same folder.
+- After you allow a long shell command or an MCP tool, the session can stay under
+  "Needs you" until that command finishes. Watching those calls more closely would
+  turn off moving them to the background.
+- In the desktop app a session's pane updates while that session is open.
 - A session has no title during its first turn. Until one arrives it is named by its
   worktree, or by when it started ("Started 01:10").
 - In the desktop app a session between turns shows as idle, never as closed: the app

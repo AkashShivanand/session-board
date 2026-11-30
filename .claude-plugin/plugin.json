@@ -41,8 +41,8 @@
     },
     "hideAfterHours": {
       "type": "number",
-      "title": "Hide sessions quiet for (hours)",
-      "description": "Sessions with no activity for this many hours leave the board.",
+      "title": "Hide sessions that have not run for (hours)",
+      "description": "Sessions that have not run for this many hours leave the board, and their status is erased. At most 720.",
       "default": 36
     },
     "busyFile": {

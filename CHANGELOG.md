@@ -19,6 +19,17 @@ First public version. Rebuilt so each session reports its own status.
   subagents' calls finish beside it. Several prompts at once each keep their mark.
 - One row per session, even if two events at start raced to make its record.
 - `/sessions` always shows a fresh board.
+- Steps into no tool call but the task-list and question tools, so moving a running
+  command to the background and live tool output keep working.
+- Another plugin asking the engine about a tool no longer counts as a prompt.
+- Task steps survive the desktop app starting a session's process again each turn;
+  a subagent's own task list no longer replaces the session's.
+- A session restarted mid-turn keeps showing what it was doing.
+- A terminal closed at a prompt leaves "Needs you" a minute later.
+- A folder holding several projects (such as ~/Documents) is not treated as one.
+- Scripted runs (-p, the SDK) show as closed when they end.
+- The resume command uses the id Claude Code gives for resuming, and is checked
+  before it is copied.
 - A terminal window closed without `/exit` shows as closed, with its resume command,
   a minute after its last heartbeat.
 - Folders match in any letter case on macOS and Windows. Linked folders can name a
