@@ -13,6 +13,17 @@ First public version. Rebuilt so each session reports its own status.
 - Options for step names, notices, hiding quiet sessions, and an optional busy file.
 - A session's status is erased 36 hours after its last activity, or at once when its
   conversation is cleared.
+- A session opened in the home folder stays off every project's board, and sees no
+  project's sessions.
+- A permission prompt stays marked until its own call is answered, even while
+  subagents' calls finish beside it. Several prompts at once each keep their mark.
+- One row per session, even if two events at start raced to make its record.
+- `/sessions` always shows a fresh board.
+- Folders match in any letter case on macOS and Windows. Linked folders can name a
+  project by its full path.
+- A hide window longer than a week is honoured.
+- Declares `engines["claude-code"] >=2.1.331`, so an older Claude Code skips it
+  instead of failing to load it.
 
 Gone from 0.2.0: sessions from before the install, and click-to-open.
 

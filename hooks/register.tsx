@@ -67,8 +67,10 @@ let home = ''
 let me: Me | undefined
 let beat: Cancel | undefined
 let poll: Cancel | undefined
-let pendingAsk: Cancel | undefined
-let isReading = false
+/** This session's record while it is being made: events that arrive together share one. */
+let claiming: Promise<Me> | undefined
+let reading: Promise<void> | undefined
+let queued: Promise<void> | undefined
 let tick = 0
 /** Sessions already known to need the person, so a toast is raised once. Undefined until the first read. */
 let toldAbout: Set<string> | undefined
@@ -88,7 +90,8 @@ async function folder($: EngineInterface): Promise<string> {
   const env = await $.process.hookEnv()
   const data = env.CLAUDE_PLUGIN_DATA
   if (!data) throw new Error('no data folder')
-  home = env.HOME ?? env.USERPROFILE ?? ''
+  // The hook environment names the session and the plugin, not the person's home.
+  home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? ''
   dir = `${data}/sessions`
   return dir
 }
@@ -112,7 +115,7 @@ async function snapshot($: EngineInterface): Promise<{ found: Found[]; free: str
       cache.delete(entry.name)
       continue
     }
-    if (entry.size === 0 || now - entry.mtimeMs > FREE_MS) {
+    if (entry.size === 0 || now - entry.mtimeMs > Math.max(FREE_MS, config.hideMs)) {
       free.push(entry.name)
       cache.delete(entry.name)
       continue
@@ -135,6 +138,17 @@ async function snapshot($: EngineInterface): Promise<{ found: Found[]; free: str
 async function mine($: EngineInterface): Promise<Me> {
   const id = await $.session.id()
   if (me && me.id === id) return me
+  const pending = claiming && (await claiming)
+  if (pending && pending.id === id) return pending
+  claiming = claim($, id)
+  try {
+    return await claiming
+  } finally {
+    claiming = undefined
+  }
+}
+
+async function claim($: EngineInterface, id: string): Promise<Me> {
   const { found, free } = await snapshot($)
   const earlier = found.find(f => f.rec.id === id)
   const now = Date.now()
@@ -176,11 +190,60 @@ async function setState($: EngineInterface, state: Rec['state'], needs?: Rec['ne
   await save($, m)
 }
 
-/** The prompt was answered, or never shown: back to what the session was doing. */
-async function settle($: EngineInterface): Promise<void> {
-  pendingAsk?.cancel()
-  pendingAsk = undefined
-  if (me?.rec.state === 'needs-you') await setState($, me.isTurnRunning ? 'working' : 'idle')
+/**
+ * Calls waiting on the person, each kept until its own call ends: a call that
+ * finishes beside it (a subagent's, say) does not clear the mark. Keyed by
+ * tool use id, or by tool name where the event carries none.
+ */
+type Ask = { tool: string; needs: NonNullable<Rec['needs']>; isShown: boolean; timer?: Cancel }
+const asks = new Map<string, Ask>()
+let askCount = 0
+const NAMED = 'tool:'
+
+/** The open ask a call's event is about: its own id, else one recorded by tool name alone. */
+function askOf(tool: string, id?: string, isShownOnly = false): string | undefined {
+  if (id && asks.has(id)) return id
+  for (const [key, a] of asks) {
+    if (a.tool !== tool || (isShownOnly && !a.isShown)) continue
+    if (!id || key.startsWith(NAMED)) return key
+  }
+  return undefined
+}
+
+function openAsk(tool: string, id?: string): Ask {
+  const key = askOf(tool, id) ?? id ?? `${NAMED}${tool}:${(askCount += 1)}`
+  const ask = asks.get(key) ?? { tool, needs: needsFor(tool), isShown: false }
+  asks.set(key, ask)
+  return ask
+}
+
+/** The mark follows what is still open: the first shown ask, or what the session was doing. */
+async function showAsks($: EngineInterface): Promise<void> {
+  const shown = [...asks.values()].find(a => a.isShown)
+  if (shown) await setState($, 'needs-you', shown.needs)
+  else if (me?.rec.state === 'needs-you') await setState($, me.isTurnRunning ? 'working' : 'idle')
+}
+
+async function showAsk($: EngineInterface, ask: Ask): Promise<void> {
+  ask.timer?.cancel()
+  ask.timer = undefined
+  ask.isShown = true
+  await showAsks($)
+}
+
+/** A call is over or running: whatever it asked has been answered. */
+async function endAsk($: EngineInterface, tool: string, id?: string): Promise<void> {
+  const key = askOf(tool, id)
+  if (key) {
+    asks.get(key)?.timer?.cancel()
+    asks.delete(key)
+  }
+  await showAsks($)
+}
+
+function dropAsks(): void {
+  for (const a of asks.values()) a.timer?.cancel()
+  asks.clear()
 }
 
 async function heartbeat($: EngineInterface): Promise<void> {
@@ -201,15 +264,32 @@ async function busyFile($: EngineInterface): Promise<Board['busy']> {
   return { text, since: (await $.fs.stat(path)).mtimeMs }
 }
 
-async function refresh($: EngineInterface): Promise<void> {
-  if (isReading) return
-  isReading = true
+/**
+ * One read at a time. A caller that arrives during a read gets a fresh one
+ * after it, shared with everyone else who arrives meanwhile: never a stale board.
+ */
+function refresh($: EngineInterface): Promise<void> {
+  queued ??= (reading ?? Promise.resolve()).then(() => {
+    queued = undefined
+    reading = readBoard($).finally(() => {
+      reading = undefined
+    })
+    return reading
+  })
+  return queued
+}
+
+async function readBoard($: EngineInterface): Promise<void> {
   try {
     const { found } = await snapshot($)
     const root = trimRoot(await $.session.root())
     const id = await $.session.id()
-    const { board: next, needing } = build(found, {
-      now: Date.now(), root, linked: linkedTo(root, config.linked, home), me: id, hideMs: config.hideMs,
+    // A record of this session left in a second file, by two events racing at start: empty it.
+    for (const f of found) {
+      if (me && f.rec.id === me.id && f.name !== me.file) await $.fs.write(`${await folder($)}/${f.name}`, '')
+    }
+    const { board: next, needing } = build(found.filter(f => !me || f.rec.id !== me.id || f.name === me.file), {
+      now: Date.now(), root, linked: linkedTo(root, config.linked, home), me: id, hideMs: config.hideMs, home,
     })
     const busy = await busyFile($)
     await update($, board, () => ({ ...next, ...(busy ? { busy } : {}) }))
@@ -217,7 +297,7 @@ async function refresh($: EngineInterface): Promise<void> {
     const others = needing.filter(r => !r.isMe)
     if (config.statusLine) {
       $.ui.status(others.length === 0 ? undefined
-        : others.length === 1 ? `1 other session needs you: ${others[0]?.title}`
+        : others.length === 1 ? `1 other session needs you: ${short(others[0]?.title ?? '')}`
         : `${others.length} other sessions need you`)
     }
     if (config.notify && toldAbout) {
@@ -227,10 +307,11 @@ async function refresh($: EngineInterface): Promise<void> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     await update($, board, b => ({ ...b, error: message.slice(0, 200) }))
-  } finally {
-    isReading = false
   }
 }
+
+/** Short enough for the line under the prompt. */
+const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text)
 
 function stepLine(r: BoardRow): string | undefined {
   if (r.total === 0) return undefined
@@ -306,8 +387,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {
       await quiet(async () => {
-        pendingAsk?.cancel()
-        pendingAsk = undefined
+        dropAsks()
         ;(await mine($)).isTurnRunning = false
         await setState($, 'idle')
       })
@@ -321,8 +401,11 @@ export const register: Register = (on, options) => {
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e)
     if (verdict.decision === 'ask') {
-      pendingAsk?.cancel()
-      pendingAsk = $.clock.after(ASK_GRACE_MS, () => quiet(() => setState($, 'needs-you', needsFor(e.tool))))
+      await quiet(async () => {
+        const ask = openAsk(e.tool, e.tool_use_id)
+        ask.timer?.cancel()
+        if (!ask.isShown) ask.timer = $.clock.after(ASK_GRACE_MS, () => quiet(() => showAsk($, ask)))
+      })
     }
     return verdict
   })
@@ -330,34 +413,40 @@ export const register: Register = (on, options) => {
   // The mode is deciding the ask by itself: no prompt is up. If it does hand
   // the call to the person, classic.PermissionRequest follows.
   on('tool.judge', async ($, e, next) => {
-    pendingAsk?.cancel()
-    pendingAsk = undefined
-    return next(e)
-  })
-
-  on('classic.PermissionRequest', async ($, e, next) => {
     await quiet(async () => {
-      pendingAsk?.cancel()
-      pendingAsk = undefined
-      await setState($, 'needs-you', needsFor(e.tool_name))
+      const key = askOf(e.tool, e.tool_use_id)
+      const ask = key ? asks.get(key) : undefined
+      ask?.timer?.cancel()
+      if (ask) ask.timer = undefined
     })
     return next(e)
   })
 
-  // The tool is running: whatever was asked has been answered.
+  // The prompt itself. It names the tool but not the call, so it joins the
+  // ask that call's verdict opened.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    await quiet(async () => {
+      const waiting = [...asks.entries()].find(([, a]) => a.tool === e.tool_name && !a.isShown)?.[0]
+      const ask = (waiting && asks.get(waiting)) || openAsk(e.tool_name)
+      await showAsk($, ask)
+    })
+    return next(e)
+  })
+
+  // The tool is running: whatever it asked has been answered.
   on('tool.run', async ($, e, next) => {
-    await quiet(() => settle($))
+    await quiet(() => endAsk($, e.tool, e.tool_use_id))
     return next(e)
   })
 
   on('tool.call', async ($, e, next) => {
-    if (QUESTION_TOOLS.has(e.tool)) await quiet(() => setState($, 'needs-you', needsFor(e.tool)))
+    if (QUESTION_TOOLS.has(e.tool)) await quiet(() => showAsk($, openAsk(e.tool, e.tool_use_id)))
     try {
       return await next(e)
     } finally {
-      // Allowed, denied or failed, the call is over: nothing is waiting on the person now.
+      // Allowed, denied or failed, the call is over: nothing of its own waits on the person now.
       await quiet(async () => {
-        await settle($)
+        await endAsk($, e.tool, e.tool_use_id)
         const m = await mine($)
         const raw = e as unknown as Record<string, unknown>
         const input = (typeof raw.input === 'object' && raw.input !== null ? raw.input : raw) as Record<string, unknown>
@@ -372,8 +461,8 @@ export const register: Register = (on, options) => {
 
   on('session.end', async ($, e, next) => {
     await quiet(async () => {
+      dropAsks()
       if (!me) return
-      pendingAsk?.cancel()
       if (e.reason === 'clear') {
         // The conversation is gone and the process goes on under a new id:
         // free the file, and the next event makes a fresh record.
@@ -468,7 +557,7 @@ export const register: Register = (on, options) => {
 
         {rest.length > 0 && (
           <Box flexDirection="column">
-            <Text dimColor size="footnote">Quiet · {rest.length + b.hidden}</Text>
+            <Text dimColor size="footnote">Quiet · {rest.length}</Text>
             {rest.map(r => {
               const isOver = r.state !== 'idle'
               const name = <Text dimColor={isOver}>{isOver ? '· ' : '○ '}{r.title}{r.runs ? ` ×${r.runs}` : ''}</Text>

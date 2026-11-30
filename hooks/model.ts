@@ -78,19 +78,45 @@ export function trimRoot(root: string): string {
 const inside = (path: string, folder: string) =>
   path === folder || path.startsWith(`${folder}/`) || path.startsWith(`${folder}\\`)
 
-/** Same project: one folder is the other, or lies inside it, or inside a folder linked to it. */
-export function belongs(theirs: string, mine: string, linked: readonly string[]): boolean {
-  return inside(theirs, mine) || inside(mine, theirs) || linked.some(folder => inside(theirs, folder))
+/** macOS and Windows treat "Work" and "work" as one folder; Linux does not. */
+const fold = (path: string, home: string) => (/^\/Users\/|^[A-Za-z]:/.test(home) ? path.toLowerCase() : path)
+
+/**
+ * The home folder, the folders above it and a drive's top: a session opened
+ * there belongs to no one project, so it is matched only by its exact folder.
+ */
+const isBroad = (folder: string, home: string) =>
+  /^([A-Za-z]:)?[\\/]*$/.test(folder) || (home !== '' && inside(home, folder))
+
+/**
+ * Same project: one folder is the other, or lies inside it, or inside a folder
+ * linked to it. The home folder and those above it never contain a project.
+ */
+export function belongs(theirs: string, mine: string, linked: readonly string[], home = ''): boolean {
+  const [t, m, h] = [theirs, mine, home].map(p => fold(p, home)) as [string, string, string]
+  if (t === m) return true
+  return (!isBroad(m, h) && inside(t, m))
+    || (!isBroad(t, h) && inside(m, t))
+    || linked.some(folder => inside(t, fold(folder, home)))
 }
 
-/** "name=folder, name=folder": the folders linked to the project whose folder is called `name`. */
+const expand = (path: string, home: string) => trimRoot(path.replace(/^~(?=$|[\\/])/, home))
+
+/**
+ * "project=folder, project=folder": the folders linked to this project. The
+ * project is named by its folder's name, or by its whole path (or ~/path) when
+ * two projects share a name.
+ */
 export function linkedTo(root: string, pairs: string, home: string): string[] {
-  const name = root.split(/[\\/]/).pop()
+  const name = fold(root.split(/[\\/]/).pop() ?? '', home)
+  const full = fold(root, home)
+  const isThis = (key: string) =>
+    /[\\/]/.test(key) ? fold(expand(key, home), home) === full : fold(key, home) === name
   return pairs
     .split(',')
     .map(pair => pair.split('=').map(part => part.trim()))
-    .filter(pair => pair.length === 2 && pair[0] === name && pair[1])
-    .map(pair => trimRoot(String(pair[1]).replace(/^~(?=$|[\\/])/, home)))
+    .filter(pair => pair.length === 2 && pair[0] && pair[1] && isThis(pair[0]))
+    .map(pair => expand(String(pair[1]), home))
 }
 
 export function parseRec(text: string): Rec | null {
@@ -155,12 +181,19 @@ export type BuildInput = {
   linked: readonly string[]
   me: string
   hideMs: number
+  home?: string
 }
 
 /** The rows of one project, ordered and folded, and how many of them need the person. */
 export function build(found: readonly Found[], ctx: BuildInput): { board: Omit<Board, 'busy' | 'error'>; needing: BoardRow[] } {
-  const drafts = found
-    .filter(f => belongs(f.rec.root, ctx.root, ctx.linked) && ctx.now - f.mtime <= ctx.hideMs)
+  // One row per session: if a session's record is in two files, the newer one counts.
+  const newest = new Map<string, Found>()
+  for (const f of found) {
+    const seen = newest.get(f.rec.id)
+    if (!seen || f.mtime > seen.mtime) newest.set(f.rec.id, f)
+  }
+  const drafts = [...newest.values()]
+    .filter(f => belongs(f.rec.root, ctx.root, ctx.linked, ctx.home) && ctx.now - f.mtime <= ctx.hideMs)
     .map(f => toRow(f, ctx.now, ctx.me))
 
   // A scheduled job's runs take one row, the latest. A run that needs the person keeps its own.

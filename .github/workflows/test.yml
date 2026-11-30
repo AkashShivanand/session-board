@@ -1,0 +1,22 @@
+name: test
+
+# Validate and test the plugin on every push, with the newest Claude Code,
+# so an update that breaks it shows here first.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g @anthropic-ai/claude-code@latest
+      - run: claude --version
+      - run: claude plugin validate . --profile directory
+      - run: claude plugin test .

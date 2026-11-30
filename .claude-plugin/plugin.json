@@ -6,7 +6,12 @@
     "name": "Akash Shivanand",
     "url": "https://github.com/AkashShivanand"
   },
+  "homepage": "https://github.com/AkashShivanand/session-board",
+  "repository": "https://github.com/AkashShivanand/session-board",
   "license": "MIT",
+  "engines": {
+    "claude-code": ">=2.1.331"
+  },
   "keywords": [
     "sessions",
     "status",
@@ -55,7 +60,7 @@
     "linkedFolders": {
       "type": "string",
       "title": "Extra folders per project",
-      "description": "Optional. Folders outside a project whose sessions belong on its board, written as project folder name=folder, separated by commas.",
+      "description": "Optional. Folders outside a project whose sessions belong on its board, written as project=folder and separated by commas. The project is its folder name, or its full path when two projects share a name.",
       "default": ""
     }
   }

@@ -22,15 +22,25 @@ Quiet · 2
 ```
 
 It works in the terminal, in the desktop app's Code tab and in the VS Code panel.
+It tells you which session to go to; it cannot take you there.
 
 ## Install
+
+In Claude Code:
 
 ```
 /plugin install session-board --marketplace AkashShivanand/session-board
 ```
 
-Needs Claude Code 2.1.331 or later. Sessions that were already open show up after
-they restart. Nothing from before the install is shown.
+Or from a terminal:
+
+```bash
+claude plugin install session-board --marketplace AkashShivanand/session-board
+```
+
+Needs Claude Code 2.1.331 or later; an older Claude Code does not load it. Sessions
+that were already open show up after they restart. Nothing from before the install
+is shown.
 
 ## What you get
 
@@ -75,7 +85,8 @@ This is the whole list.
 - **Keeps** that file for as long as the session is on the board. 36 hours after a
   session's last activity (you can change the number) its file is emptied. Clearing a
   conversation empties it at once. Nothing is kept anywhere else.
-- **Reads** those files, and nothing else. It never opens a transcript.
+- **Reads** those files, and nothing else. It never opens a transcript. It also reads
+  the `HOME` setting of Claude Code's own process, to know which folder is your home.
 - **Runs** no program and makes no network request.
 - **Never stores** what you typed, what a tool was asked to run, or any file path
   other than the project folder.
@@ -100,11 +111,13 @@ Set them in the config menu.
 | Hide sessions quiet for (hours) | When a quiet session leaves the board | 36 |
 | Busy file | A file whose presence means something shared is in use | empty |
 | Busy file heading | The words shown while that file exists | Busy |
-| Extra folders per project | `project folder name=folder`, comma separated | empty |
+| Extra folders per project | `project=folder`, comma separated. The project is its folder name, or its full path (`~/work/site=~/shared`) when two projects share a name | empty |
 
 ## Limits
 
 - It only knows sessions that have the plugin loaded.
+- A session opened in your home folder is not part of any project. Its board shows
+  only other sessions opened in the home folder itself.
 - A session has no title during its first turn. Until one arrives it is named by its
   worktree, or by when it started ("Started 01:10").
 - In the desktop app a session between turns shows as idle, never as closed: the app
@@ -139,7 +152,9 @@ Built and looked after by one person, as time allows. The plugin system it relie
 is still changing, so a Claude Code update can break it; fixes for breakage come
 first.
 
-Tested with Claude Code 2.1.331 on macOS: in real sessions in the desktop app, and by
-automated tests for the terminal and VS Code.
+Tested with Claude Code 2.1.331 on macOS: in real sessions in the desktop app, in a
+real terminal session (loading, the pane, project matching), and by automated tests
+for the terminal and VS Code. Every push is validated and tested against the newest
+Claude Code.
 
 Licence: MIT.

@@ -37,7 +37,9 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
   mock.store(on)
   const inDir = (path: string) => [...files.keys()].filter(p => p.startsWith(`${path}/`) && !p.slice(path.length + 1).includes('/'))
 
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, HOME: '/Users/x' } }))
+  // As the engine gives them: the hook environment has no HOME; the process environment does.
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/Users/x' : undefined }))
   on('fs.exists', (_, e) => ({ value: files.has(e.path) || inDir(e.path).length > 0 }))
   on('fs.list', (_, e) => ({
     value: inDir(e.path ?? '').map(p => {
@@ -285,4 +287,99 @@ test('a spare file is taken over, a clash moves to its own file, and a cleared s
 
   await $.session.end({ reason: 'clear', sessionId: ME, resume: { id: ME } })
   expect(w.files.get(`${DIR}/${ME}.json`)?.text).toBe('')
+})
+
+test('a session opened in the home folder joins no project board, and none joins its board', async ($, on) => {
+  const w = world(on, { root: '/Users/x' })
+  w.other('p', { title: 'Shop work' })
+  w.other('q', { title: 'Shop work, other case', root: '/USERS/X/Shop-Site/src' })
+  w.other('r', { title: 'Also in home', root: '/Users/x' })
+  w.other('t', { title: 'Above home', root: '/Users' })
+  await start($)
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const text = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  expect(text).toContain('Also in home')
+  for (const absent of ['Shop work', 'Above home']) expect(text).not.toContain(absent)
+  await ui.unmount()
+})
+
+test('a project board ignores home-folder sessions, matches folders in any case, and links by full path', { options: { linkedFolders: '~/shop-site=~/shared/assets, other-place/shop-site=/elsewhere' } }, async ($, on) => {
+  const w = world(on)
+  w.other('h', { title: 'Taxes in home', root: '/Users/x' })
+  w.other('c', { title: 'Same folder, other case', root: '/Users/x/Shop-Site' })
+  w.other('l', { title: 'Linked assets', root: '/Users/x/shared/assets/icons' })
+  w.other('e', { title: 'Linked elsewhere', root: '/elsewhere' })
+  await start($)
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const text = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  expect(text).toContain('Same folder, other case')
+  expect(text).toContain('Linked assets')
+  expect(text).not.toContain('Taxes in home')
+  expect(text).not.toContain('Linked elsewhere')
+  await ui.unmount()
+})
+
+test('a prompt stays marked while other calls finish beside it, and clears when its own call runs', async ($, on) => {
+  const w = world(on, { verdict: 'ask' })
+  await start($)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await $.tool.check({ tool: 'Bash', input: { command: 'make deploy' }, tool_use_id: 'b1' })
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make deploy' } })
+  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'permission', tool: 'Bash' } })
+
+  // A subagent's calls keep finishing while the prompt is up.
+  await $.tool.run({ tool: 'Read', file_path: '/a', tool_use_id: 'r1', agentId: 'helper' })
+  await $.tool.call({ tool: 'Read', file_path: '/b', tool_use_id: 'g1', agentId: 'helper' })
+  await $.tool.run({ tool: 'Bash', command: 'ls', tool_use_id: 'b2', agentId: 'helper' })
+  expect(w.mine()?.state).toBe('needs-you')
+
+  await $.tool.run({ tool: 'Bash', command: 'make deploy', tool_use_id: 'b1' })
+  expect(w.mine()?.state).toBe('working')
+})
+
+test('two asks at once: each keeps its own wait, and the mark lasts until both are answered', async ($, on) => {
+  const w = world(on, { verdict: 'ask' })
+  await start($)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await $.tool.check({ tool: 'Edit', input: {}, tool_use_id: 'e1' })
+  await $.tool.check({ tool: 'Write', input: {}, tool_use_id: 'w1' })
+  await w.clock.advance(5_000)
+  expect(w.mine()?.state).toBe('needs-you')
+  await $.tool.run({ tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b', tool_use_id: 'e1' })
+  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { tool: 'Write' } })
+  await $.tool.call({ tool: 'Write', file_path: '/b', content: '', tool_use_id: 'w1' })
+  expect(w.mine()?.state).toBe('working')
+})
+
+test('events racing at start make one record, and a stray copy shows once and is emptied', async ($, on) => {
+  const w = world(on)
+  w.files.set(`${DIR}/free-1.json`, { text: '', mtimeMs: Date.now() - MIN })
+  w.files.set(`${DIR}/free-2.json`, { text: '', mtimeMs: Date.now() - MIN })
+  w.files.set(`${DIR}/free-3.json`, { text: '', mtimeMs: Date.now() - MIN })
+  await Promise.all([start($), $.classic.SessionStart({ source: 'startup', session_title: 'Racing start' }), $.turn.start({ text: '', turnId: 't1' })])
+  const holding = () => [...w.files.values()].filter(f => f.text.includes(`"id":"${ME}"`)).length
+  expect(holding()).toBe(1)
+
+  w.other('twin-old', { id: 'twin', title: 'Twin' }, 2 * MIN)
+  w.other('twin-new', { id: 'twin', title: 'Twin' })
+  w.other('me-stray', { id: ME, title: 'Racing start' }, MIN)
+  await $.command.run(SESSIONS)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // One row each: rows are keyed by session id.
+  expect(await ui.findAll({ key: 'twin' })).toHaveLength(1)
+  expect(await ui.findAll({ key: ME })).toHaveLength(1)
+  await ui.unmount()
+  expect(holding()).toBe(1)
+})
+
+test('a hide window longer than a week is honoured, and the line under the prompt stays short', { options: { hideAfterHours: 240 } }, async ($, on) => {
+  const w = world(on)
+  w.other('old', { title: 'Eight days quiet' }, 8 * 24 * 60 * MIN)
+  w.other('long', { title: 'A session with a very long title that runs on and on', state: 'needs-you', needs: { kind: 'question' } })
+  await start($)
+  await $.command.run(SESSIONS)
+  expect(w.files.get(`${DIR}/old.json`)?.text).toContain('Eight days quiet')
+  expect(w.status.at(-1)).toBe('1 other session needs you: A session with a very long title that r…')
 })
