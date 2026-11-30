@@ -1,4 +1,4 @@
-// session-board: see which of your Claude sessions need you.
+// session-radar: see which of your Claude sessions need you.
 //
 // Every session keeps one small status file about itself in the plugin's own
 // data folder, changed as documented events fire. The pane reads those files.
@@ -14,19 +14,12 @@ import {
 } from './model'
 import type { Found, Item } from './model'
 
-const PANE = 'session-board'
+const PANE = 'session-radar'
 const TITLE = 'Sessions'
 const HIDDEN = 'pane-closed'
 const POLL_MS = 5_000
 /** With the pane closed the board is still read, for the status line and the toast, but less often. */
 const BACKGROUND_EVERY = 3
-/**
- * A verdict of "ask" is not yet a prompt: the mode may answer it by itself.
- * `classic.PermissionRequest` is the prompt itself and marks at once. This wait
- * is only for an engine that raises no such event, and ends early when the
- * mode's own judging starts.
- */
-const ASK_GRACE_MS = 4_000
 const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode'])
 /**
  * The only calls this plugin stands in. A hook on a tool's call turns off what
@@ -40,7 +33,7 @@ const PROMPTED = ['Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch'] as c
 /** A question tool also passes the permission check as an "ask": it is still a question. */
 const needsFor = (tool: string): NonNullable<Rec['needs']> => ({ kind: QUESTION_TOOLS.has(tool) ? 'question' : 'permission', tool })
 
-const board = atom({ plugin: 'session-board', key: 'board' } as const,
+const board = atom({ plugin: 'session-radar', key: 'board' } as const,
   { rows: [], hidden: 0, known: 0, updatedAt: 0 } as Board,
   { shape: 'board-2' })
 
@@ -225,60 +218,51 @@ async function setState($: EngineInterface, state: Rec['state'], needs?: Rec['ne
 /**
  * Calls waiting on the person, each kept until its own call ends: a call that
  * finishes beside it (a subagent's, say) does not clear the mark. Keyed by
- * tool use id, or by tool name where the event carries none.
+ * tool use id, or by tool name where the event carries none. `isPrompted`: the
+ * permission prompt for it is up (a question's call opens its ask before that).
  */
-type Ask = { tool: string; needs: NonNullable<Rec['needs']>; isShown: boolean; timer?: Cancel; agent?: string }
+type Ask = { tool: string; needs: NonNullable<Rec['needs']>; isPrompted: boolean; agent?: string }
 const asks = new Map<string, Ask>()
 let askCount = 0
 const NAMED = 'tool:'
 
-/** The open ask a call's event is about: its own id, else one recorded by tool name alone. */
-function askOf(tool: string, id?: string, isShownOnly = false): string | undefined {
+/**
+ * The open ask a call's event is about: its own id, else one recorded by tool
+ * name alone in the same loop (the main one, or the same subagent's).
+ */
+function askOf(tool: string, id?: string, agent?: string): string | undefined {
   if (id && asks.has(id)) return id
   for (const [key, a] of asks) {
-    if (a.tool !== tool || (isShownOnly && !a.isShown)) continue
-    if (!id || key.startsWith(NAMED)) return key
+    if (a.tool === tool && a.agent === agent && (!id || key.startsWith(NAMED))) return key
   }
   return undefined
 }
 
 function openAsk(tool: string, id?: string, agent?: string): Ask {
-  const key = askOf(tool, id) ?? id ?? `${NAMED}${tool}:${(askCount += 1)}`
-  const ask = asks.get(key) ?? { tool, needs: needsFor(tool), isShown: false, ...(agent ? { agent } : {}) }
+  const key = (id && asks.has(id) ? id : undefined) ?? id ?? `${NAMED}${tool}:${(askCount += 1)}`
+  const ask = asks.get(key) ?? { tool, needs: needsFor(tool), isPrompted: false, ...(agent ? { agent } : {}) }
   asks.set(key, ask)
   return ask
 }
 
-/** The mark follows what is still open: the first shown ask, or what the session was doing. */
+/** The mark follows what is still open: the first ask, or what the session was doing. */
 async function showAsks($: EngineInterface): Promise<void> {
-  const shown = [...asks.values()].find(a => a.isShown)
-  if (shown) await setState($, 'needs-you', shown.needs)
+  const open = [...asks.values()][0]
+  if (open) await setState($, 'needs-you', open.needs)
   else if (me?.rec.state === 'needs-you') await setState($, me.isTurnRunning ? 'working' : 'idle')
 }
 
-async function showAsk($: EngineInterface, ask: Ask): Promise<void> {
-  ask.timer?.cancel()
-  ask.timer = undefined
-  ask.isShown = true
-  await showAsks($)
-}
-
 /** A call is over or running: whatever it asked has been answered. */
-async function endAsk($: EngineInterface, tool: string, id?: string): Promise<void> {
-  const key = askOf(tool, id)
-  if (key) {
-    asks.get(key)?.timer?.cancel()
-    asks.delete(key)
-  }
+async function endAsk($: EngineInterface, tool: string, id?: string, agent?: string): Promise<void> {
+  const key = askOf(tool, id, agent)
+  if (key) asks.delete(key)
   await showAsks($)
 }
 
 /** Drop the asks of the main loop, or of every loop: a background subagent's prompt can outlast the turn. */
 function dropAsks(isAll = true): void {
   for (const [key, a] of asks) {
-    if (!isAll && a.agent) continue
-    a.timer?.cancel()
-    asks.delete(key)
+    if (isAll || !a.agent) asks.delete(key)
   }
 }
 
@@ -447,42 +431,14 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // The engine's verdict on a tool call. "ask" means a permission prompt is
-  // coming, unless the mode answers it by itself, which it does at once: so
-  // the mark is set only if the call is still held a moment later.
-  on('tool.check', async ($, e, next) => {
-    const verdict = await next(e)
-    // Only a real call has an id: a plugin's query, or a call that goes straight
-    // to its server, puts no prompt in front of the person.
-    if (verdict.decision === 'ask' && e.tool_use_id) {
-      await quiet(async () => {
-        const ask = openAsk(e.tool, e.tool_use_id, e.agentId)
-        ask.timer?.cancel()
-        if (!ask.isShown) ask.timer = $.clock.after(ASK_GRACE_MS, () => quiet(() => showAsk($, ask)))
-      })
-    }
-    return verdict
-  })
-
-  // The mode is deciding the ask by itself: no prompt is up. If it does hand
-  // the call to the person, classic.PermissionRequest follows.
-  on('tool.judge', async ($, e, next) => {
-    await quiet(async () => {
-      const key = askOf(e.tool, e.tool_use_id)
-      const ask = key ? asks.get(key) : undefined
-      ask?.timer?.cancel()
-      if (ask) ask.timer = undefined
-    })
-    return next(e)
-  })
-
-  // The prompt itself. It names the tool but not the call, so it joins the
-  // ask that call's verdict opened.
+  // The prompt itself: the engine is asking the person about a call. It names
+  // the tool but not the call; a question's call already opened its ask.
   on('classic.PermissionRequest', async ($, e, next) => {
     await quiet(async () => {
-      const waiting = [...asks.entries()].find(([, a]) => a.tool === e.tool_name && !a.isShown)?.[0]
-      const ask = (waiting && asks.get(waiting)) || openAsk(e.tool_name, undefined, e.agent_id)
-      await showAsk($, ask)
+      const waiting = [...asks.values()].find(a => a.tool === e.tool_name && a.agent === e.agent_id && !a.isPrompted)
+      const ask = waiting ?? openAsk(e.tool_name, undefined, e.agent_id)
+      ask.isPrompted = true
+      await showAsks($)
     })
     return next(e)
   })
@@ -490,32 +446,37 @@ export const register: Register = (on, options) => {
   // The tool is running: whatever it asked has been answered. Only for tools
   // that neither stream nor move to the background (see PROMPTED).
   on('tool.run', { tool: PROMPTED }, async ($, e, next) => {
-    await quiet(() => endAsk($, e.tool, e.tool_use_id))
+    await quiet(() => endAsk($, e.tool, e.tool_use_id, e.agentId))
     return next(e)
   })
 
   // Every other call is over when the engine reports it done, failed or
   // refused: these only watch, and change nothing about the call.
   on('classic.PostToolUse', async ($, e, next) => {
-    await quiet(() => endAsk($, e.tool_name, e.tool_use_id))
+    await quiet(() => endAsk($, e.tool_name, e.tool_use_id, e.agent_id))
     return next(e)
   })
   on('classic.PostToolUseFailure', async ($, e, next) => {
-    await quiet(() => endAsk($, e.tool_name, e.tool_use_id))
+    await quiet(() => endAsk($, e.tool_name, e.tool_use_id, e.agent_id))
     return next(e)
   })
   on('classic.PermissionDenied', async ($, e, next) => {
-    await quiet(() => endAsk($, e.tool_name, e.tool_use_id))
+    await quiet(() => endAsk($, e.tool_name, e.tool_use_id, e.agent_id))
     return next(e)
   })
 
   on('tool.call', { tool: WATCHED }, async ($, e, next) => {
-    if (QUESTION_TOOLS.has(e.tool)) await quiet(() => showAsk($, openAsk(e.tool, e.tool_use_id, e.agentId)))
+    if (QUESTION_TOOLS.has(e.tool)) {
+      await quiet(async () => {
+        openAsk(e.tool, e.tool_use_id, e.agentId)
+        await showAsks($)
+      })
+    }
     try {
       return await next(e)
     } finally {
       await quiet(async () => {
-        await endAsk($, e.tool, e.tool_use_id)
+        await endAsk($, e.tool, e.tool_use_id, e.agentId)
         // A subagent's task list is its own, not the session's.
         if (e.agentId) return
         const m = await mine($)
@@ -654,7 +615,7 @@ export const register: Register = (on, options) => {
         {/* A board with one row looks broken unless it says why. */}
         {b.known <= 1 && !b.error && (
           <Text dimColor size="footnote">
-            {b.known === 0 ? 'Reading sessions…' : 'Other sessions of this project appear here once they start, or restart, with session-board installed.'}
+            {b.known === 0 ? 'Reading sessions…' : 'Other sessions of this project appear here once they start, or restart, with session-radar installed.'}
           </Text>
         )}
       </Box>

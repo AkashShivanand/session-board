@@ -1,13 +1,13 @@
 {
-  "name": "session-board",
+  "name": "session-radar",
   "version": "1.0.0",
   "description": "See which of your Claude sessions need you: a pane listing this project's sessions as needs you, working or quiet, with task progress. Reads no transcripts.",
   "author": {
     "name": "Akash Shivanand",
     "url": "https://github.com/AkashShivanand"
   },
-  "homepage": "https://github.com/AkashShivanand/session-board",
-  "repository": "https://github.com/AkashShivanand/session-board",
+  "homepage": "https://github.com/AkashShivanand/session-radar",
+  "repository": "https://github.com/AkashShivanand/session-radar",
   "license": "MIT",
   "engines": {
     "claude-code": ">=2.1.331"

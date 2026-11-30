@@ -2,7 +2,8 @@
 
 ## 1.0.0
 
-First public version. Rebuilt so each session reports its own status.
+First public version, named **session-radar** (it was session-board while private).
+Rebuilt so each session reports its own status.
 
 - Works in terminal Claude Code and the desktop app, not only the Mac desktop app.
 - Sees a session waiting at a permission prompt or a question.
@@ -21,7 +22,8 @@ First public version. Rebuilt so each session reports its own status.
 - `/sessions` always shows a fresh board.
 - Steps into no tool call but the task-list and question tools, so moving a running
   command to the background and live tool output keep working.
-- Another plugin asking the engine about a tool no longer counts as a prompt.
+- A prompt is taken from Claude Code's permission request itself, so another plugin
+  asking about a tool, or a mode that answers by itself, never shows as one.
 - Task steps survive the desktop app starting a session's process again each turn;
   a subagent's own task list no longer replaces the session's.
 - A session restarted mid-turn keeps showing what it was doing.

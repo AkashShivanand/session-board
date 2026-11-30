@@ -52,6 +52,6 @@ export type Board = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'session-board': { board: Shaped<Board> }
+    'session-radar': { board: Shaped<Board> }
   }
 }

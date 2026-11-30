@@ -3,9 +3,9 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 const PANE = {
-  plugin: 'session-board',
+  plugin: 'session-radar',
   component: 'Pane',
-  requestId: 'session-board',
+  requestId: 'session-radar',
   props: {
     title: 'Sessions',
     isFocused: false,
@@ -16,7 +16,7 @@ const PANE = {
   },
 } as const
 
-const DATA = '/data/session-board'
+const DATA = '/data/session-radar'
 const DIR = `${DATA}/sessions`
 const ROOT = '/Users/x/shop-site'
 const ME = 'sess-me'
@@ -33,6 +33,8 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
   const status: (string | undefined)[] = []
   /** Every state this session ever wrote, in order: what another session could have seen. */
   const states: string[] = []
+  /** What this session's record said while a call was held, as another session would read it. */
+  const during: (string | undefined)[] = []
   const clock = mock.clock(on)
   mock.store(on)
   const inDir = (path: string) => [...files.keys()].filter(p => p.startsWith(`${path}/`) && !p.slice(path.length + 1).includes('/'))
@@ -77,13 +79,19 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('tool.call', () => ({ result: {} }))
+  on('tool.call', () => {
+    during.push(mine()?.needs?.kind)
+    return { result: {} }
+  })
   on('tool.check', () => ({ decision: opts.verdict ?? 'allow' }))
   on('tool.run', () => ({ result: {} }))
   on('tool.judge', () => ({ decision: 'allow' as const }))
   on('classic.SessionStart', () => ({}))
   on('classic.UserPromptSubmit', () => ({}))
-  on('classic.PermissionRequest', () => ({}))
+  on('classic.PermissionRequest', () => {
+    during.push(mine()?.needs?.kind)
+    return {}
+  })
   on('classic.PostToolUse', () => ({}))
   on('classic.PostToolUseFailure', () => ({}))
   on('classic.PermissionDenied', () => ({}))
@@ -104,7 +112,7 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
       mtimeMs: now - agoMs,
     })
   }
-  return { files, toasts, copied, status, states, clock, mine, other, opts }
+  return { files, toasts, copied, status, states, clock, mine, other, opts, during }
 }
 
 const start = ($: Engine) =>
@@ -145,7 +153,7 @@ test('a session writes its own status as events fire, and never what a tool was 
   expect(everything).not.toContain('secret token')
 })
 
-test('an ask the mode answers by itself never shows; one still held does, and clears when the call ends', async ($, on) => {
+test('an ask the mode answers by itself never shows; a prompt shows until its call ends', async ($, on) => {
   const w = world(on, { verdict: 'ask' })
   await start($)
   await $.turn.start({ text: '', turnId: 't1' })
@@ -164,16 +172,14 @@ test('an ask the mode answers by itself never shows; one still held does, and cl
   expect(w.states).not.toContain('needs-you')
 
   await $.tool.check({ tool: 'Edit', input: {}, tool_use_id: 'e9' })
-  await w.clock.advance(5_000)
+  await $.classic.PermissionRequest({ tool_name: 'Edit', tool_input: {} })
   expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'permission', tool: 'Edit' } })
   // Denied: the call ends without the tool ever running.
   await $.classic.PermissionDenied({ tool_name: 'Edit', tool_input: {}, tool_use_id: 'e9', reason: 'denied' })
   expect(w.mine()?.state).toBe('working')
 
-  await $.tool.check({ tool: 'AskUserQuestion', input: {}, tool_use_id: 'q1' })
-  await w.clock.advance(5_000)
-  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'question', tool: 'AskUserQuestion' } })
   await $.tool.call({ tool: 'AskUserQuestion', questions: [], tool_use_id: 'q1' })
+  expect(w.during.at(-1)).toBe('question')
   expect(w.mine()?.state).toBe('working')
 })
 
@@ -333,7 +339,6 @@ test('a prompt stays marked while other calls finish beside it, and clears when 
   const w = world(on, { verdict: 'ask' })
   await start($)
   await $.turn.start({ text: '', turnId: 't1' })
-  await $.tool.check({ tool: 'Bash', input: { command: 'make deploy' }, tool_use_id: 'b1' })
   await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make deploy' } })
   expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { kind: 'permission', tool: 'Bash' } })
 
@@ -354,10 +359,9 @@ test('two asks at once: each keeps its own wait, and the mark lasts until both a
   const w = world(on, { verdict: 'ask' })
   await start($)
   await $.turn.start({ text: '', turnId: 't1' })
-  await $.tool.check({ tool: 'Edit', input: {}, tool_use_id: 'e1' })
-  await $.tool.check({ tool: 'Write', input: {}, tool_use_id: 'w1' })
-  await w.clock.advance(5_000)
-  expect(w.mine()?.state).toBe('needs-you')
+  await $.classic.PermissionRequest({ tool_name: 'Edit', tool_input: {} })
+  await $.classic.PermissionRequest({ tool_name: 'Write', tool_input: {} })
+  expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { tool: 'Edit' } })
   await $.tool.run({ tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b', tool_use_id: 'e1' })
   expect(w.mine()).toMatchObject({ state: 'needs-you', needs: { tool: 'Write' } })
   await $.tool.run({ tool: 'Write', file_path: '/b', content: '', tool_use_id: 'w1' })

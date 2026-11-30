@@ -1,12 +1,12 @@
 {
-  "name": "session-board",
-  "description": "session-board: see which of your Claude sessions need you.",
+  "name": "session-radar",
+  "description": "session-radar: see which of your Claude sessions need you.",
   "owner": {
     "name": "Akash Shivanand"
   },
   "plugins": [
     {
-      "name": "session-board",
+      "name": "session-radar",
       "source": "./",
       "description": "See which of your Claude sessions need you."
     }
