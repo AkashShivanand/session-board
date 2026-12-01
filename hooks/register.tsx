@@ -67,6 +67,8 @@ type Me = { id: string; file: string; rec: Rec; items: Item[]; isTurnRunning: bo
 let config: Config = readConfig({})
 let dir: string | undefined
 let home = ''
+/** The desktop app's id for this session (local_…), when the app runs it. */
+let appId: string | undefined
 let me: Me | undefined
 /** Where this process draws: kept for the records made after a /clear, when no session.start fires. */
 let surface = 'app'
@@ -101,6 +103,7 @@ async function folder($: EngineInterface): Promise<string> {
   if (!data) throw new Error('no data folder')
   // The hook environment names the session and the plugin, not the person's home.
   home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
+  appId = (await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')) || undefined
   dir = `${data}/sessions`
   return dir
 }
@@ -177,6 +180,8 @@ async function claim($: EngineInterface, id: string): Promise<Me> {
   if (state !== 'needs-you') delete rec.needs
   delete rec.resume
   rec.surface = surface
+  if (appId) rec.app = appId
+  else delete rec.app
   if (worktree) rec.worktree = worktree
   me = { id, file, rec, items: itemsFromSteps(earlier?.rec.steps), isTurnRunning: state === 'working' || state === 'needs-you' }
   return me
@@ -525,13 +530,21 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Link } = $.ui.resolve(e)
     const b = await read($, board)
     const now = Date.now()
     const needing = b.rows.filter(r => r.state === 'needs-you')
     const active = b.rows.filter(r => r.state === 'working' || r.state === 'silent')
     const rest = b.rows.filter(r => isQuiet(r.state))
     const here = (r: BoardRow) => (r.isMe ? <Text dimColor> · here</Text> : null)
+    // A session the desktop app runs opens on a click of its name, where the
+    // surface lets a pane link to the app: the terminal does. The desktop app
+    // lets a pane link to https: alone, and no https: address opens a session.
+    const canOpen = e.surface === 'terminal'
+    const title = (r: BoardRow, isBold = true) => {
+      const text = isBold ? <Text bold>{r.title}</Text> : r.title
+      return canOpen && r.open && !r.isMe ? <Link href={r.open}>{text}</Link> : text
+    }
     const copy = (r: BoardRow) => async (press: { surface: Parameters<typeof $.ui.copy>[0]['surface'] }) => {
       // The id comes from a file: only a plain id goes into a shell command.
       if (!/^[\w-]+$/.test(r.resume ?? '')) return
@@ -557,7 +570,7 @@ export const register: Register = (on, options) => {
             {needing.map(r => (
               <Box key={r.id} flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
                 <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                  <Text><Text bold>{r.title}</Text>{here(r)}</Text>
+                  <Text>{title(r)}{here(r)}</Text>
                   <Text dimColor size="footnote">{ago(r.at, now)}</Text>
                 </Box>
                 <Text color="warning">{r.needs ?? 'Waiting for you'}</Text>
@@ -575,7 +588,7 @@ export const register: Register = (on, options) => {
                 <Box flexDirection="row" justifyContent="space-between" gap={1}>
                   <Text>
                     <Text color={r.state === 'silent' ? 'error' : 'suggestion'}>{r.state === 'silent' ? '! ' : '◐ '}</Text>
-                    <Text bold>{r.title}</Text>{here(r)}
+                    {title(r)}{here(r)}
                   </Text>
                   <Text dimColor size="footnote">{ago(r.at, now)}</Text>
                 </Box>
@@ -595,7 +608,7 @@ export const register: Register = (on, options) => {
             <Text dimColor size="footnote">Quiet · {rest.length}</Text>
             {rest.map(r => {
               const isOver = r.state !== 'idle'
-              const name = <Text dimColor={isOver}>{isOver ? '· ' : '○ '}{r.title}{r.runs ? ` ×${r.runs}` : ''}</Text>
+              const name = <Text dimColor={isOver}>{isOver ? '· ' : '○ '}{title(r, false)}{r.runs ? ` ×${r.runs}` : ''}</Text>
               return (
                 <Box key={r.id} flexDirection="row" justifyContent="space-between" gap={1}>
                   {isOver && r.resume

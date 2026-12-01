@@ -178,6 +178,14 @@ const clock = (at: number) => {
  * that when it started, which is all that tells two sessions of a project apart
  * without keeping anything the person typed.
  */
+/**
+ * The desktop app's link to a session, from its own id for it. The id comes
+ * from a file, so only the app's plain form (local_ and an id) makes a link.
+ */
+export function openLink(app: string | undefined): string | undefined {
+  return app && /^local_[0-9A-Za-z-]{8,64}$/.test(app) ? `claude://claude.ai/epitaxy/${app}` : undefined
+}
+
 export function nameOf(r: Rec): string {
   return r.title || r.worktree || (r.scheduled ? 'Scheduled run' : `Started ${clock(r.startedAt)}`)
 }
@@ -211,6 +219,7 @@ function toRow(f: Found, now: number, me: string): BoardRow & { scheduled: boole
     ...(r.steps?.label ? { label: r.steps.label } : {}),
     at: Math.max(r.activityAt || 0, r.state === 'closed' ? f.mtime : 0) || f.mtime,
     ...(r.id === me ? { isMe: true } : {}),
+    ...(openLink(r.app) ? { open: openLink(r.app) } : {}),
     ...(state === 'closed' && (r.resume || isGone) ? { resume: r.resume ?? r.id } : {}),
     scheduled: r.scheduled === true,
   }

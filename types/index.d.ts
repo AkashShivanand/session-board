@@ -14,6 +14,8 @@ export type Rec = {
   worktree?: string
   /** Where the session draws: `terminal`, `desktop`, `vscode`. */
   surface?: string
+  /** The desktop app's own id for the session (local_…), when it runs there: what opens it. */
+  app?: string
   /** A run a schedule started, not a person. */
   scheduled?: boolean
   /** What `claude --resume` takes, once the session has ended. */
@@ -38,6 +40,8 @@ export type BoardRow = {
   runs?: number
   isMe?: boolean
   resume?: string
+  /** A link that opens the session in the desktop app. */
+  open?: string
 }
 
 export type Board = {

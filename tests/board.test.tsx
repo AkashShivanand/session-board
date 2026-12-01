@@ -26,7 +26,7 @@ const MIN = 60_000
 type File = { text: string; mtimeMs: number }
 
 /** The engine beneath the plugin, from memory: a file system, a clock, a store, and this session. */
-function world(on: On, opts: { id?: string; root?: string; dataRules?: string[]; verdict?: 'allow' | 'ask' | 'deny'; entry?: string } = {}) {
+function world(on: On, opts: { id?: string; root?: string; dataRules?: string[]; verdict?: 'allow' | 'ask' | 'deny'; entry?: string; app?: string } = {}) {
   const files = new Map<string, File>()
   const toasts: string[] = []
   const copied: string[] = []
@@ -41,7 +41,7 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
 
   // As the engine gives them: the hook environment has no HOME; the process environment does.
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
-  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/Users/x' : e.name === 'CLAUDE_CODE_ENTRYPOINT' ? opts.entry ?? 'cli' : undefined }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/Users/x' : e.name === 'CLAUDE_CODE_ENTRYPOINT' ? opts.entry ?? 'cli' : e.name === 'CLAUDE_CODE_HOST_SESSION_ID' ? opts.app : undefined }))
   on('fs.exists', (_, e) => ({ value: files.has(e.path) || inDir(e.path).length > 0 }))
   on('fs.list', (_, e) => ({
     value: inDir(e.path ?? '').map(p => {
@@ -495,4 +495,26 @@ test('a scripted run shows as closed when it ends; a titled session that loops i
   expect(await ui.findAll({ key: 'u1' })).toHaveLength(1)
   expect(await ui.findAll({ key: 'u2' })).toHaveLength(1)
   await ui.unmount()
+})
+
+test('in a terminal a desktop session opens from its name; a bad id, this session and the desktop pane get no link', async ($, on) => {
+  const w = world(on, { app: 'local_7289b69e-d521-46f1-be87-85d19d0f3c15' })
+  w.other('ask', { title: 'Has a question', state: 'needs-you', needs: { kind: 'question' }, app: 'local_14be88f3-0e25-4286-82ca-a9adb2ca2fc8' })
+  w.other('busy', { title: 'Busy in the app', state: 'working', app: 'local_a411f99e-7901-4cef-bdc0-9dc81112e751' }, 5_000)
+  w.other('odd', { title: 'Odd id', state: 'idle', app: 'javascript:alert(1)' })
+  w.other('term', { title: 'In a terminal', state: 'idle', surface: 'terminal' }, 5_000)
+  await start($)
+  expect(w.mine()?.app).toBe('local_7289b69e-d521-46f1-be87-85d19d0f3c15')
+  await $.command.run(SESSIONS)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const links = (await ui.findAll({ type: 'Link' })).map(l => (l.props as { href: string }).href)
+    expect(links.sort()).toEqual(surface === 'desktop' ? [] : [
+      'claude://claude.ai/epitaxy/local_14be88f3-0e25-4286-82ca-a9adb2ca2fc8',
+      'claude://claude.ai/epitaxy/local_a411f99e-7901-4cef-bdc0-9dc81112e751',
+    ])
+    const text = (await ui.findAll({ type: 'Text' })).map(x => x.text).join('\n')
+    for (const name of ['Has a question', 'Busy in the app', 'Odd id', 'In a terminal']) expect(text).toContain(name)
+    await ui.unmount()
+  }
 })
