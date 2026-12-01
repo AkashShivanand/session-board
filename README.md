@@ -15,7 +15,7 @@
 
 </div>
 
----
+<br>
 
 Run three Claude Code sessions on one project and one of them is always waiting:
 for a permission, for an answer, for you. You only find out when you go looking.
@@ -61,13 +61,13 @@ Sessions that were already open join the board once they restart, or after
 
 ## What you see
 
-| Section | Mark | What it means |
-|---|---|---|
-| **Needs you** | boxed | Stopped at a permission prompt or a question. Shows which tool it is asking about. Clears the moment you answer. |
-| **Working** | ◐ | A turn is running. Shows the task step it is on. |
-| | ! *Not responding* | It said it was working, then went silent for a minute. The board would rather admit doubt than show a stale "working". |
-| **Quiet** | ○ | Idle: open, between turns. |
-| | · *closed* | Ended. In a terminal, select it to copy the command that resumes it. |
+| Mark | Section | What it means |
+|:---:|---|---|
+| boxed | **Needs you** | Stopped at a permission prompt or a question. Shows which tool it is asking about. Clears the moment you answer. |
+| ◐ | **Working** | A turn is running. Shows the task step it is on. |
+| ! | **Working** · *Not responding* | It said it was working, then went silent for a minute. The board would rather admit doubt than show a stale "working". |
+| ○ | **Quiet** · idle | Open, between turns. |
+| · | **Quiet** · *closed* | Ended. In a terminal, select it to copy the command that resumes it. |
 
 - A scheduled job that ran many times takes one line, showing its latest run ("×11").
 - A terminal window closed without `/exit` shows as closed a minute later.
@@ -121,13 +121,12 @@ says **1 other session needs you**.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  A["Session A"] -->|writes its own status| F[("Status files<br/>on your computer")]
-  B["Session B"] -->|writes its own status| F
-  C["Session C"] -->|writes its own status| F
-  F -->|read every 5 s| P["The pane in<br/>whichever session you look at"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/how-it-works-dark.gif">
+    <img src="assets/how-it-works-light.gif" width="800" alt="Animation: Sessions A, B and C each write their own status to status files on your computer. Session B stops and needs you; the pane, in whichever session you look at, reads the files every 5 seconds and shows Session B under needs you. Once it is answered, the pane goes back to Nothing needs you.">
+  </picture>
+</p>
 
 Each session keeps one small status file about itself, updated as things happen:
 a turn starts, a prompt appears, a task step moves on. It also refreshes the file
@@ -139,7 +138,7 @@ seconds, for the line under the prompt and the notices. Everything stays on your
 
 This is the whole list.
 
-| | |
+| What | Exactly |
 |---|---|
 | **Writes** | One small file per session in the plugin's own data folder (`CLAUDE_PLUGIN_DATA/sessions`). It holds: the session's id, its project folder and worktree name, its title, its state, the name of the tool a prompt is about, how many task steps are done and the current step's name, whether a schedule started it, whether it runs in a terminal or a script, and two times. |
 | **Keeps** | That file while the session is on the board. **36 hours** after a session last ran (you can change it) the file is emptied. Clearing a conversation empties it at once. Nothing is kept anywhere else. |
