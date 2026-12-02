@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+- **Open a session from the pane.** In the desktop app (and VS Code), click a
+  session's name, marked ↗, to go to it. The click hands that session's link to
+  your computer's own opener (`open` on a Mac). In a terminal the name is a plain
+  link. This is the one program session-radar ever runs, and only on a click.
+- Each session also records the desktop app's own id for it, which makes that link.
+- A new README: a states table, an animated "How it works", a clearer privacy table.
+- A redrawn icon with clean, see-through corners.
+
 ## 1.0.0
 
 First public version, named **session-radar** (it was session-board while private).
