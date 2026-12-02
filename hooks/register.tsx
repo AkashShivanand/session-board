@@ -9,7 +9,7 @@ import type { EngineInterface, PluginOptions, Register } from 'claude-code'
 
 import type { Board, BoardRow, Rec } from '../types'
 import {
-  BEAT_MS, FREE_MS, SILENT_MS, ago, applyTaskTool, build, containers, isQuiet, itemsFromSteps, linkedTo, parseRec,
+  BEAT_MS, FREE_MS, SILENT_MS, ago, applyTaskTool, build, containers, isQuiet, itemsFromSteps, linkedTo, openCommand, parseRec,
   stepsOf, trimRoot, worktreeOf,
 } from './model'
 import type { Found, Item } from './model'
@@ -537,14 +537,29 @@ export const register: Register = (on, options) => {
     const active = b.rows.filter(r => r.state === 'working' || r.state === 'silent')
     const rest = b.rows.filter(r => isQuiet(r.state))
     const here = (r: BoardRow) => (r.isMe ? <Text dimColor> · here</Text> : null)
-    // A session the desktop app runs opens on a click of its name, where the
-    // surface lets a pane link to the app: the terminal does. The desktop app
-    // lets a pane link to https: alone, and no https: address opens a session.
-    const canOpen = e.surface === 'terminal'
+    // A session the desktop app runs opens from its name. In a terminal the name
+    // is a link. Elsewhere it is a button that hands the app's link to the
+    // computer's opener, because the desktop pane may link to https: alone.
+    const isTerminal = e.surface === 'terminal'
+    const canOpen = (r: BoardRow) => Boolean(r.open) && !r.isMe
+    const openApp = (r: BoardRow) => async () => {
+      if (!r.open) return
+      try {
+        const { exitCode } = await $.process.run(openCommand(r.open, home))
+        if (exitCode !== 0) $.ui.toast(`Couldn't open ${r.title}. Find it in the sidebar.`)
+      } catch {
+        $.ui.toast(`Couldn't open ${r.title}. Find it in the sidebar.`)
+      }
+    }
     const title = (r: BoardRow, isBold = true) => {
       const text = isBold ? <Text bold>{r.title}</Text> : r.title
-      return canOpen && r.open && !r.isMe ? <Link href={r.open}>{text}</Link> : text
+      return isTerminal && canOpen(r) && r.open ? <Link href={r.open}>{text}</Link> : text
     }
+    /** The name line: a button that opens the session where a link cannot, else plain text. */
+    const nameLine = (r: BoardRow, lead: ReturnType<typeof Text> | null, text: ReturnType<typeof Text>) =>
+      !isTerminal && canOpen(r)
+        ? <Button key={`open-${r.id}`} plain label={`Open ${r.title}`} onPress={openApp(r)}>{lead}{text}<Text dimColor> ↗</Text></Button>
+        : <Text>{lead}{text}{here(r)}</Text>
     const copy = (r: BoardRow) => async (press: { surface: Parameters<typeof $.ui.copy>[0]['surface'] }) => {
       // The id comes from a file: only a plain id goes into a shell command.
       if (!/^[\w-]+$/.test(r.resume ?? '')) return
@@ -570,7 +585,7 @@ export const register: Register = (on, options) => {
             {needing.map(r => (
               <Box key={r.id} flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
                 <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                  <Text>{title(r)}{here(r)}</Text>
+                  {nameLine(r, null, <Text>{title(r)}</Text>)}
                   <Text dimColor size="footnote">{ago(r.at, now)}</Text>
                 </Box>
                 <Text color="warning">{r.needs ?? 'Waiting for you'}</Text>
@@ -586,10 +601,9 @@ export const register: Register = (on, options) => {
             {active.map(r => (
               <Box key={r.id} flexDirection="column">
                 <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                  <Text>
-                    <Text color={r.state === 'silent' ? 'error' : 'suggestion'}>{r.state === 'silent' ? '! ' : '◐ '}</Text>
-                    {title(r)}{here(r)}
-                  </Text>
+                  {nameLine(r,
+                    <Text color={r.state === 'silent' ? 'error' : 'suggestion'}>{r.state === 'silent' ? '! ' : '◐ '}</Text>,
+                    <Text>{title(r)}</Text>)}
                   <Text dimColor size="footnote">{ago(r.at, now)}</Text>
                 </Box>
                 {/* Indented by the box, not by spaces, so a wrapped line stays under the title. */}
@@ -613,7 +627,7 @@ export const register: Register = (on, options) => {
                 <Box key={r.id} flexDirection="row" justifyContent="space-between" gap={1}>
                   {isOver && r.resume
                     ? <Button key={`resume-${r.id}`} plain onPress={copy(r)}>{name}</Button>
-                    : <Text>{name}{here(r)}</Text>}
+                    : nameLine(r, null, name)}
                   <Text dimColor size="footnote">{isOver ? `${r.state} ` : ''}{ago(r.at, now)}</Text>
                 </Box>
               )

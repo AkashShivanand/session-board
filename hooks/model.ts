@@ -186,6 +186,16 @@ export function openLink(app: string | undefined): string | undefined {
   return app && /^local_[0-9A-Za-z-]{8,64}$/.test(app) ? `claude://claude.ai/epitaxy/${app}` : undefined
 }
 
+/**
+ * The command that hands a link to the computer's own opener: macOS's `open`,
+ * Windows' URL handler, or `xdg-open`. The link is one argument; no shell reads it.
+ */
+export function openCommand(url: string, home: string): string[] {
+  if (/^\/Users\//.test(home)) return ['open', url]
+  if (/^[A-Za-z]:/.test(home)) return ['rundll32', 'url.dll,FileProtocolHandler', url]
+  return ['xdg-open', url]
+}
+
 export function nameOf(r: Rec): string {
   return r.title || r.worktree || (r.scheduled ? 'Scheduled run' : `Started ${clock(r.startedAt)}`)
 }

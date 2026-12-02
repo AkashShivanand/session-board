@@ -72,7 +72,7 @@ Sessions that were already open join the board once they restart, or after
 - A scheduled job that ran many times takes one line, showing its latest run ("×11").
 - A terminal window closed without `/exit` shows as closed a minute later.
 - "· here" marks the session you are in.
-- In a terminal, select a desktop-app session's name to open it in the app.
+- Click a desktop session's name (↗) to go to it.
 - When nothing is waiting, the pane says so: **Nothing needs you**.
 
 ### Without the pane
@@ -143,8 +143,8 @@ This is the whole list.
 |---|---|
 | **Writes** | One small file per session in the plugin's own data folder (`CLAUDE_PLUGIN_DATA/sessions`). It holds: the session's id, its project folder and worktree name, its title, its state, the name of the tool a prompt is about, how many task steps are done and the current step's name, whether a schedule started it, whether it runs in a terminal or a script, the desktop app's id for the session when it runs there, and two times. |
 | **Keeps** | That file while the session is on the board. **36 hours** after a session last ran (you can change it) the file is emptied. Clearing a conversation empties it at once. Nothing is kept anywhere else. |
-| **Reads** | Those files, never a transcript. Three settings of Claude Code's own process: `HOME` (your home folder), `CLAUDE_CODE_ENTRYPOINT` (a scripted run or an interactive one) and `CLAUDE_CODE_HOST_SESSION_ID` (the desktop app's id for the session). Its data folder's path, from Claude Code. Whether a project folder holds a `.git` folder, without opening it. |
-| **Sends** | Nothing. It makes no network request and starts no program. |
+| **Reads** | Those files, never a transcript. Three settings of Claude Code's own process: `HOME` (your home folder; `USERPROFILE` on Windows), `CLAUDE_CODE_ENTRYPOINT` (a scripted run or an interactive one) and `CLAUDE_CODE_HOST_SESSION_ID` (the desktop app's id for the session). Its data folder's path, from Claude Code. Whether a project folder holds a `.git` folder, without opening it. |
+| **Sends** | Nothing. It makes no network request. It runs one program only when you click a session's name: your computer's own opener (`open` on a Mac), given that session's link, so the desktop app shows it. |
 | **Never stores** | What you typed, what a tool was asked to run, or any path but the project folder. |
 | **Never changes** | What a session does. Every hook passes its event on untouched. It answers no permission prompt; it only notices that one is up. It steps into no tool call except the task-list and question tools, so moving a running command to the background and live tool output work as always. |
 
@@ -169,6 +169,7 @@ exists and reads its first 200 characters.
 | `tool.call` on the task-list and question tools | Count task steps; mark a question as "Needs you". |
 | `session.end` | Marks the session closed, or empties its file after `/clear`. |
 | `ui.close`, `command.run`, `ui.render` | Remember a pane you closed, answer `/sessions`, draw the pane. |
+| Pressing a session's name | Runs the computer's opener (`open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open`) with that session's `claude://claude.ai/epitaxy/local_…` link; nothing else, and only on a press. |
 
 All writes go to the plugin's own data folder. The file name is the session id, or
 an emptied file reused, because plugins cannot delete files.
@@ -196,7 +197,7 @@ with `--config key=value`.
 - **Long commands:** after you allow a long shell command or an MCP tool, the session can stay under "Needs you" until that command finishes. Watching those calls more closely would turn off moving them to the background.
 - **Names:** a session has no title during its first turn. Until one arrives it is named by its worktree, or by when it started ("Started 01:10").
 - **Desktop app:** a session between turns shows as idle, never closed, because the app stops and restarts it out of sight. A session's pane updates while that session is open.
-- In a terminal, a desktop-app session's name is a link that opens it in the app. In the desktop app's own pane it cannot switch you: Claude Code lets a pane link only to `https:` addresses, and no `https:` address opens a session on your computer.
+- Click a session's name (↗) to open it in the desktop app; in a terminal the name is a link. A session running in a terminal window can be named but not opened.
 - Cloud sessions and sessions over SSH or in WSL are not shown.
 - An organisation can switch off plugins of this kind; then it does nothing.
 

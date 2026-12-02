@@ -56,6 +56,12 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
     if (e.text.includes(`"id":"${opts.id ?? ME}"`)) states.push((JSON.parse(e.text) as { state: string }).state)
     return { value: undefined }
   })
+  /** Every program the plugin asked to run, as its argument list. */
+  const ran: string[][] = []
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   on('session.id', () => ({ value: opts.id ?? ME }))
   on('session.root', () => ({ value: opts.root ?? ROOT }))
   on('session.surfaces', () => ({ value: [] }))
@@ -112,7 +118,7 @@ function world(on: On, opts: { id?: string; root?: string; dataRules?: string[];
       mtimeMs: now - agoMs,
     })
   }
-  return { files, toasts, copied, status, states, clock, mine, other, opts, during }
+  return { files, toasts, copied, status, states, clock, mine, other, opts, during, ran }
 }
 
 const start = ($: Engine) =>
@@ -497,7 +503,7 @@ test('a scripted run shows as closed when it ends; a titled session that loops i
   await ui.unmount()
 })
 
-test('in a terminal a desktop session opens from its name; a bad id, this session and the desktop pane get no link', async ($, on) => {
+test('a desktop session opens from its name: a link in a terminal, a button that runs only `open` elsewhere', async ($, on) => {
   const w = world(on, { app: 'local_7289b69e-d521-46f1-be87-85d19d0f3c15' })
   w.other('ask', { title: 'Has a question', state: 'needs-you', needs: { kind: 'question' }, app: 'local_14be88f3-0e25-4286-82ca-a9adb2ca2fc8' })
   w.other('busy', { title: 'Busy in the app', state: 'working', app: 'local_a411f99e-7901-4cef-bdc0-9dc81112e751' }, 5_000)
@@ -506,15 +512,23 @@ test('in a terminal a desktop session opens from its name; a bad id, this sessio
   await start($)
   expect(w.mine()?.app).toBe('local_7289b69e-d521-46f1-be87-85d19d0f3c15')
   await $.command.run(SESSIONS)
-  for (const surface of ['desktop', 'terminal'] as const) {
+  const ASK = 'claude://claude.ai/epitaxy/local_14be88f3-0e25-4286-82ca-a9adb2ca2fc8'
+  const BUSY = 'claude://claude.ai/epitaxy/local_a411f99e-7901-4cef-bdc0-9dc81112e751'
+
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await term.findAll({ type: 'Link' })).map(l => (l.props as { href: string }).href).sort()).toEqual([ASK, BUSY])
+  expect(await term.find({ key: 'open-ask' })).toBeUndefined()
+  await term.unmount()
+
+  for (const surface of ['desktop', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    const links = (await ui.findAll({ type: 'Link' })).map(l => (l.props as { href: string }).href)
-    expect(links.sort()).toEqual(surface === 'desktop' ? [] : [
-      'claude://claude.ai/epitaxy/local_14be88f3-0e25-4286-82ca-a9adb2ca2fc8',
-      'claude://claude.ai/epitaxy/local_a411f99e-7901-4cef-bdc0-9dc81112e751',
-    ])
+    expect(await ui.findAll({ type: 'Link' })).toEqual([])
+    for (const key of ['open-odd', 'open-term', `open-${ME}`]) expect(await ui.find({ key })).toBeUndefined()
     const text = (await ui.findAll({ type: 'Text' })).map(x => x.text).join('\n')
     for (const name of ['Has a question', 'Busy in the app', 'Odd id', 'In a terminal']) expect(text).toContain(name)
+    await ui.press({ key: 'open-ask' })
+    await ui.press({ key: 'open-busy' })
     await ui.unmount()
   }
+  expect(w.ran).toEqual([['open', ASK], ['open', BUSY], ['open', ASK], ['open', BUSY]])
 })
