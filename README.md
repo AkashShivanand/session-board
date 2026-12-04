@@ -123,10 +123,7 @@ says **1 other session needs you**.
 ## How it works
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/how-it-works-dark.gif">
-    <img src="assets/how-it-works-light.gif" width="800" alt="Animation: Sessions A, B and C each write their own status to status files on your computer. Session B stops and needs you; the pane, in whichever session you look at, reads the files every 5 seconds and shows Session B under needs you. Once it is answered, the pane goes back to Nothing needs you.">
-  </picture>
+  <img src="assets/how-it-works.gif" width="560" alt="Animation: Sessions A, B and C each write their own status to status files on your computer. Session B stops and needs you; the pane, in whichever session you look at, reads the files every 5 seconds and shows Session B under needs you. Once it is answered, the pane goes back to Nothing needs you.">
 </p>
 
 Each session keeps one small status file about itself, updated as things happen:
