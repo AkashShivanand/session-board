@@ -177,15 +177,13 @@ an emptied file reused, because plugins cannot delete files.
 Run `/plugin configure session-radar` in Claude Code, or set them when installing
 with `--config key=value`.
 
-| Option | What it does | Default |
-|---|---|---|
-| Show step names | Show the step a session is on, not only the count | on |
-| Tell me when another session needs me | A short notice in this session | on |
-| Count waiting sessions under the prompt | A line under the prompt | on |
-| Hide sessions that have not run for (hours) | When a session leaves the board and its status is erased (at most 720) | 36 |
-| Busy file | A file whose presence means something shared is in use, shown at the top while it exists | empty |
-| Busy file heading | The words shown while that file exists | Busy |
-| Extra folders per project | `project=folder`, comma separated. Name the project by its folder name, or by its full path (`~/work/site=~/shared`) when two projects share a name | empty |
+- **Show step names** (default: on): Show the step a session is on, not only the count.
+- **Tell me when another session needs me** (default: on): A short notice in this session.
+- **Count waiting sessions under the prompt** (default: on): A line under the prompt.
+- **Hide sessions that have not run for** (hours; default: 36): When a session leaves the board and its status is erased (at most 720).
+- **Busy file** (default: empty): A file whose presence means something shared is in use, shown at the top while it exists.
+- **Busy file heading** (default: Busy): The words shown while that file exists.
+- **Extra folders per project** (default: empty): `project=folder`, comma separated. Name the project by its folder name, or by its full path (`~/work/site=~/shared`) when two projects share a name.
 
 ## Limits
 
