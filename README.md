@@ -140,14 +140,12 @@ seconds, for the line under the prompt and the notices. Everything stays on your
 
 This is the whole list.
 
-| What | Exactly |
-|---|---|
-| **Writes** | One small file per session in the plugin's own data folder (`CLAUDE_PLUGIN_DATA/sessions`). It holds: the session's id, its project folder and worktree name, its title, its state, the name of the tool a prompt is about, how many task steps are done and the current step's name, whether a schedule started it, whether it runs in a terminal or a script, the desktop app's id for the session when it runs there, and two times. |
-| **Keeps** | That file while the session is on the board. **36 hours** after a session last ran (you can change it) the file is emptied. Clearing a conversation empties it at once. Nothing is kept anywhere else. |
-| **Reads** | Those files, never a transcript. Three settings of Claude Code's own process: `HOME` (your home folder; `USERPROFILE` on Windows), `CLAUDE_CODE_ENTRYPOINT` (a scripted run or an interactive one) and `CLAUDE_CODE_HOST_SESSION_ID` (the desktop app's id for the session). Its data folder's path, from Claude Code. Whether a project folder holds a `.git` folder, without opening it. |
-| **Sends** | Nothing. It makes no network request. It runs one program only when you click a session's name: your computer's own opener (`open` on a Mac), given that session's link, so the desktop app shows it. |
-| **Never stores** | What you typed, what a tool was asked to run, or any path but the project folder. |
-| **Never changes** | What a session does. Every hook passes its event on untouched. It answers no permission prompt; it only notices that one is up. It steps into no tool call except the task-list and question tools, so moving a running command to the background and live tool output work as always. |
+- **Writes:** One small file per session in the plugin's own data folder (`CLAUDE_PLUGIN_DATA/sessions`). It holds: the session's id, its project folder and worktree name, its title, its state, the name of the tool a prompt is about, how many task steps are done and the current step's name, whether a schedule started it, whether it runs in a terminal or a script, the desktop app's id for the session when it runs there, and two times.
+- **Keeps:** That file while the session is on the board. **36 hours** after a session last ran (you can change it) the file is emptied. Clearing a conversation empties it at once. Nothing is kept anywhere else.
+- **Reads:** Those files, never a transcript. Three settings of Claude Code's own process: `HOME` (your home folder; `USERPROFILE` on Windows), `CLAUDE_CODE_ENTRYPOINT` (a scripted run or an interactive one) and `CLAUDE_CODE_HOST_SESSION_ID` (the desktop app's id for the session). Its data folder's path, from Claude Code. Whether a project folder holds a `.git` folder, without opening it.
+- **Sends:** Nothing. It makes no network request. It runs one program only when you click a session's name: your computer's own opener (`open` on a Mac), given that session's link, so the desktop app shows it.
+- **Never stores:** What you typed, what a tool was asked to run, or any path but the project folder.
+- **Never changes:** What a session does. Every hook passes its event on untouched. It answers no permission prompt; it only notices that one is up. It steps into no tool call except the task-list and question tools, so moving a running command to the background and live tool output work as always.
 
 The session title and the step name are the only words that come from a
 conversation. Both are cut to 80 characters. Turn step names off in the options if
@@ -159,18 +157,16 @@ exists and reads its first 200 characters.
 <details>
 <summary><b>For reviewers: every hook and why it is there</b></summary>
 
-| Hook | Why |
-|---|---|
-| `session.start` | Writes this session's first status, starts the 20-second refresh and the 5-second read, opens the pane, adds `/sessions`. |
-| `classic.SessionStart`, `classic.UserPromptSubmit` | Read the session's title (cut to 80 characters) and whether a schedule started it. The prompt text is never read or kept. |
-| `turn.start`, `turn.complete` | Mark the session working or idle. |
-| `classic.PermissionRequest` | Notes that a permission prompt is up, to show "Needs you". Passes the event on unchanged; never answers it. |
-| `tool.run` on Write, Edit, NotebookEdit, WebFetch, WebSearch | Notes that a prompt for that call was answered. These tools never stream or move to the background. |
-| `classic.PostToolUse`, `classic.PostToolUseFailure`, `classic.PermissionDenied` | Note that any other call is over. Observe only. |
-| `tool.call` on the task-list and question tools | Count task steps; mark a question as "Needs you". |
-| `session.end` | Marks the session closed, or empties its file after `/clear`. |
-| `ui.close`, `command.run`, `ui.render` | Remember a pane you closed, answer `/sessions`, draw the pane. |
-| Pressing a session's name | Runs the computer's opener (`open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open`) with that session's `claude://claude.ai/epitaxy/local_…` link; nothing else, and only on a press. |
+- `session.start` — Writes this session's first status, starts the 20-second refresh and the 5-second read, opens the pane, adds `/sessions`.
+- `classic.SessionStart`, `classic.UserPromptSubmit` — Read the session's title (cut to 80 characters) and whether a schedule started it. The prompt text is never read or kept.
+- `turn.start`, `turn.complete` — Mark the session working or idle.
+- `classic.PermissionRequest` — Notes that a permission prompt is up, to show "Needs you". Passes the event on unchanged; never answers it.
+- `tool.run` on Write, Edit, NotebookEdit, WebFetch, WebSearch — Notes that a prompt for that call was answered. These tools never stream or move to the background.
+- `classic.PostToolUse`, `classic.PostToolUseFailure`, `classic.PermissionDenied` — Note that any other call is over. Observe only.
+- `tool.call` on the task-list and question tools — Count task steps; mark a question as "Needs you".
+- `session.end` — Marks the session closed, or empties its file after `/clear`.
+- `ui.close`, `command.run`, `ui.render` — Remember a pane you closed, answer `/sessions`, draw the pane.
+- Pressing a session's name — Runs the computer's opener (`open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open`) with that session's `claude://claude.ai/epitaxy/local_…` link; nothing else, and only on a press.
 
 All writes go to the plugin's own data folder. The file name is the session id, or
 an emptied file reused, because plugins cannot delete files.
