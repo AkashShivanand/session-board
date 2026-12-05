@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src=".claude-plugin/icon.png" width="88" alt="">
+![](assets/icon.png)
 
 # session-radar
 
@@ -23,11 +23,13 @@ for a permission, for an answer, for you. You only find out when you go looking.
 session-radar is a pane beside the chat. It lists every session of the project you
 are in and puts the ones waiting on you at the top, with what they are waiting for.
 
-<p align="center">
-  <img src="assets/pane.png" width="640" alt="The session-radar pane. Under 'Needs you · 1', a boxed session 'Checkout flow fixes' asks 'Permission for Bash' at 'Step 3 of 5 · Run the migration'. Under 'Working · 1', 'Website redesign' is at 'Step 1 of 6'. Under 'Quiet · 3', two idle sessions and 'Hosting setup', closed 5 hours ago.">
-  <br>
-  <sub>The pane in terminal Claude Code, with sample sessions.</sub>
-</p>
+<div align="center">
+
+![The session-radar pane. Under 'Needs you · 1', a boxed session 'Checkout flow fixes' asks 'Permission for Bash' at 'Step 3 of 5 · Run the migration'. Under 'Working · 1', 'Website redesign' is at 'Step 1 of 6'. Under 'Quiet · 3', two idle sessions and 'Hosting setup', closed 5 hours ago.](assets/pane.png)
+
+<sub>The pane in terminal Claude Code, with sample sessions.</sub>
+
+</div>
 
 - **Knows the moment a session stops for you**, whether for a permission prompt or a question, and names the tool it is asking about.
 - **Shows task progress** of the sessions that are working: "Step 3 of 5 · Run the migration".
@@ -122,9 +124,11 @@ says **1 other session needs you**.
 
 ## How it works
 
-<p align="center">
-  <img src="assets/how-it-works.gif" width="560" alt="Animation: Sessions A, B and C each write their own status to status files on your computer. Session B stops and needs you; the pane, in whichever session you look at, reads the files every 5 seconds and shows Session B under needs you. Once it is answered, the pane goes back to Nothing needs you.">
-</p>
+<div align="center">
+
+![Animation: Sessions A, B and C each write their own status to status files on your computer. Session B stops and needs you; the pane, in whichever session you look at, reads the files every 5 seconds and shows Session B under needs you. Once it is answered, the pane goes back to Nothing needs you.](assets/how-it-works.gif)
+
+</div>
 
 Each session keeps one small status file about itself, updated as things happen:
 a turn starts, a prompt appears, a task step moves on. It also refreshes the file
